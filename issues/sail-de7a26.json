@@ -17,11 +17,20 @@
   "lease_expires": "2026-12-03T00:08:48.828981546Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:02:50.293482442Z",
-  "updated_at": "2026-12-02T23:53:48.828981546Z",
+  "updated_at": "2026-12-02T23:55:29.401259293Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "29f78235",
+      "at": "2026-12-02T23:55:29.401258623Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Built on `dev` and not yet committed. `index::count_threaded` is in `index.rs`. The scan now reports each match through a callback, so a count stores no positions. The serial `scan` goes through the same callback, and nobody has benchmarked it since.",
+      "commit": "661847c",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
