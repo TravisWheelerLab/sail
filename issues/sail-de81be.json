@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T00:02:49.788989652Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:02:03.35657274Z",
-  "updated_at": "2026-12-02T23:47:49.788989652Z",
+  "updated_at": "2026-12-02T23:55:29.391666171Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "433eaacc",
+      "at": "2026-12-02T23:55:29.391665541Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Built on `dev` and not yet committed. `Framed::open_threaded` and `Framed::map_threaded` are in `index.rs`. The private `threads::run` in the new `threads.rs` runs numbered jobs on scoped threads and is the only place a thread starts. One test differs from the proposal. Every range length is swept on `proteins.fa` and `families.sto`. On `models.hmm` the full sweep took 17 s, so that fixture is swept at lengths 1 to 3 and at powers of two. Length 1 still puts a cut at every byte.",
+      "commit": "661847c",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
