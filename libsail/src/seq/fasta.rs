@@ -327,6 +327,20 @@ impl Fasta {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Fasta::new(File::open(path)?)
     }
+
+    /// Read and parse every record in the file at `path` on `threads`
+    /// threads. The collection is the one [`open`](Self::open) builds.
+    ///
+    /// # Errors
+    ///
+    /// A `threads` of 0 is an error.
+    #[cfg(any(unix, windows))]
+    pub fn open_threaded(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        let records =
+            crate::parse::file_threaded::<FastaParser>(path.as_ref(), Format::Fasta, threads)?;
+
+        Ok(Fasta { records })
+    }
 }
 
 impl Indexable for Fasta {
@@ -964,6 +978,27 @@ mod tests {
         assert_eq!(fa.len(), 2);
         assert_eq!(fa.get(1).unwrap().name, b"\xffb");
         assert_eq!(fa.get(1).unwrap().extra, b"desc");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_file_opened_on_several_threads_holds_the_records_one_thread_parses() {
+        let path = fixture!("proteins.fa");
+        let serial = Fasta::open(path).unwrap();
+
+        for threads in 1..=4 {
+            assert_eq!(
+                Fasta::open_threaded(path, threads).unwrap(),
+                serial,
+                "{threads} threads"
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn opening_on_zero_threads_is_an_error() {
+        assert!(Fasta::open_threaded(fixture!("proteins.fa"), 0).is_err());
     }
 
     #[test]

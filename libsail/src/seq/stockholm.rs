@@ -443,6 +443,23 @@ impl Stockholm {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Stockholm::new(File::open(path)?)
     }
+
+    /// Read and parse every alignment in the file at `path` on `threads`
+    /// threads. The collection is the one [`open`](Self::open) builds.
+    ///
+    /// # Errors
+    ///
+    /// A `threads` of 0 is an error.
+    #[cfg(any(unix, windows))]
+    pub fn open_threaded(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        let records = crate::parse::file_threaded::<StockholmParser>(
+            path.as_ref(),
+            Format::Stockholm,
+            threads,
+        )?;
+
+        Ok(Stockholm { records })
+    }
 }
 
 impl Indexable for Stockholm {
@@ -1003,6 +1020,49 @@ seq9     GGGG
                 .len(),
             0
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_file_opened_on_several_threads_holds_the_alignments_one_thread_parses() {
+        let path = fixture!("families.sto");
+        let serial = Stockholm::open(path).unwrap();
+
+        for threads in 1..=4 {
+            assert_eq!(
+                Stockholm::open_threaded(path, threads).unwrap(),
+                serial,
+                "{threads} threads"
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn opening_on_zero_threads_is_an_error() {
+        assert!(Stockholm::open_threaded(fixture!("families.sto"), 0).is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn several_threads_report_the_earliest_malformed_alignment() {
+        // every second alignment is malformed, so with more
+        // than one thread more than one of them fails
+        let bytes = b"# STOCKHOLM 1.0\nseq1 AC\n//\nnot stockholm\n//\n".repeat(6);
+        let path =
+            std::env::temp_dir().join(format!("libsail-malformed-{}.sto", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+
+        let serial = Stockholm::new(&bytes[..]).unwrap_err().to_string();
+        assert!(serial.contains("record 1"), "{serial}");
+
+        for threads in 1..=4 {
+            let threaded = Stockholm::open_threaded(&path, threads).unwrap_err();
+
+            assert_eq!(threaded.to_string(), serial, "{threads} threads");
+        }
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

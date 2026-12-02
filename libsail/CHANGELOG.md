@@ -9,6 +9,17 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ## [Unreleased]
 
+### Added
+
+- `Framed::open_threaded` and `Framed::map_threaded` build a file's index on
+  several threads. Each returns the index its serial form builds.
+- `index::count_threaded` counts the records of a file on several threads.
+- `Fasta::open_threaded`, `Stockholm::open_threaded` and `Hmm::open_threaded`
+  read and parse a file on several threads. One thread parses each record, so a
+  record much longer than the rest is not shared.
+- Each of these takes a thread count, and a count of 0 is an error. `libsail`
+  runs scoped `std` threads for the length of the call and gains no dependency.
+
 ## [0.4.4] - 2026-11-23
 
 `Framed::open` builds an index from a cold file about twice as fast on storage

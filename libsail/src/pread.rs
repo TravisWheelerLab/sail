@@ -56,3 +56,40 @@ pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Re
 
     Ok(())
 }
+
+/// A [`Read`](io::Read) over a file from an offset, leaving the file's cursor
+/// alone.
+pub struct ReadAt<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl<'a> ReadAt<'a> {
+    pub fn new(file: &'a File, offset: u64) -> Self {
+        ReadAt { file, offset }
+    }
+}
+
+impl io::Read for ReadAt<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        let n = {
+            use std::os::unix::fs::FileExt;
+
+            self.file.read_at(buf, self.offset)?
+        };
+
+        // **note: unlike pread this moves the file cursor,
+        //         which nothing in the crate reads after open
+        #[cfg(windows)]
+        let n = {
+            use std::os::windows::fs::FileExt;
+
+            self.file.seek_read(buf, self.offset)?
+        };
+
+        self.offset += n as u64;
+
+        Ok(n)
+    }
+}

@@ -1,0 +1,138 @@
+//! Running the jobs of one call on scoped threads.
+//!
+//! Every threaded operation in the crate cuts its work into numbered jobs and
+//! hands them to [`run`], so this is the one place a thread is started.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::error::{Error, Result};
+
+/// Refuse a thread count of 0.
+pub(crate) fn check(threads: usize) -> Result<()> {
+    if threads == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a thread count of 0 was given, and at least 1 is needed",
+        )
+        .into());
+    }
+
+    Ok(())
+}
+
+/// Run `job` for every number below `jobs` on up to `threads` threads, and
+/// return the results in job order.
+///
+/// # Errors
+///
+/// The error of the lowest-numbered job that failed.
+pub(crate) fn run<T, F>(jobs: usize, threads: usize, job: F) -> Result<Vec<T>>
+where
+    T: Send,
+    F: Fn(usize) -> Result<T> + Sync,
+{
+    let workers = threads.min(jobs);
+    if workers <= 1 {
+        return (0..jobs).map(job).collect();
+    }
+
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let n = next.fetch_add(1, Ordering::Relaxed);
+            if n >= jobs {
+                return (done, None);
+            }
+
+            match job(n) {
+                Ok(result) => done.push((n, result)),
+                Err(e) => return (done, Some((n, e))),
+            }
+        }
+    };
+
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        // the calling thread is one of the workers
+        let spawned: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
+        let own = work();
+
+        std::iter::once(own)
+            .chain(spawned.into_iter().map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }))
+            .collect()
+    });
+
+    let mut done = Vec::with_capacity(jobs);
+    let mut failed: Option<(usize, Error)> = None;
+    for (results, failure) in outcomes {
+        done.extend(results);
+
+        // jobs are handed out in order and a worker stops at
+        // its first failure, so every job below the lowest
+        // failure here ran and succeeded
+        if let Some((n, e)) = failure {
+            if failed.as_ref().is_none_or(|(lowest, _)| n < *lowest) {
+                failed = Some((n, e));
+            }
+        }
+    }
+    if let Some((_, e)) = failed {
+        return Err(e);
+    }
+
+    done.sort_unstable_by_key(|&(n, _)| n);
+
+    Ok(done.into_iter().map(|(_, result)| result).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn results_come_back_in_job_order_on_every_thread_count() {
+        for threads in 1..=4 {
+            let squares = run(50, threads, |n| Ok(n * n)).unwrap();
+
+            assert_eq!(
+                squares,
+                (0..50).map(|n| n * n).collect::<Vec<_>>(),
+                "{threads} threads"
+            );
+        }
+    }
+
+    #[test]
+    fn no_jobs_give_no_results() {
+        assert!(run(0, 4, Ok::<usize, Error>).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_lowest_failed_job_is_the_one_reported() {
+        for threads in 1..=4 {
+            let failed = run(50, threads, |n| {
+                if n % 7 == 3 {
+                    Err(Error::parse(format!("job {n}")))
+                } else {
+                    Ok(n)
+                }
+            });
+
+            assert_eq!(
+                failed.unwrap_err().to_string(),
+                "job 3",
+                "{threads} threads"
+            );
+        }
+    }
+
+    #[test]
+    fn a_thread_count_of_zero_is_refused() {
+        assert!(check(0).is_err());
+        assert!(check(1).is_ok());
+    }
+}

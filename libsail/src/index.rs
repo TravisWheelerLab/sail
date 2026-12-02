@@ -13,6 +13,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,7 +103,7 @@ pub trait Delimit {
 // a cold 19.5 GB file on ext4 over an enterprise NVMe
 // drive read at 1.5 GB/s in 64 KiB reads and 2.9 GB/s in
 // 1 MiB ones, which matched dd. 8 MiB was slower than 1 MiB
-const CHUNK: usize = 1 << 20;
+pub(crate) const CHUNK: usize = 1 << 20;
 
 /// Fill `buf` as far as repeated reads will take it, returning 0 only at EOF.
 pub(crate) fn read_some<R: Read>(bytes: &mut R, buf: &mut [u8]) -> Result<usize> {
@@ -122,18 +123,9 @@ pub(crate) fn read_some<R: Read>(bytes: &mut R, buf: &mut [u8]) -> Result<usize>
     Ok(filled)
 }
 
-/// Absolute positions of every anchored delimiter in `bytes`, and the total
-/// number of bytes read.
-fn scan<R, D>(mut bytes: R, chunk: usize) -> Result<(Vec<u64>, u64)>
-where
-    R: Read,
-    D: Delimit,
-{
-    // fresh bytes per round: chunk changes how often the
-    // buffer refills and nothing else, per the carry
-    // argument below
-    let chunk = chunk.max(1);
-
+/// The anchored pattern a scan searches for: a newline, then
+/// [`DELIM`](Delimit::DELIM).
+fn needle<D: Delimit>() -> Vec<u8> {
     // naming VALID is what evaluates it; see Delimit::DELIM
     let () = D::VALID;
 
@@ -143,6 +135,47 @@ where
     let mut needle = Vec::with_capacity(D::WIDTH);
     needle.push(b'\n');
     needle.extend_from_slice(D::DELIM);
+
+    needle
+}
+
+/// Absolute positions of every anchored delimiter in `bytes`, and the total
+/// number of bytes read.
+fn scan<R, D>(bytes: R, chunk: usize) -> Result<(Vec<u64>, u64)>
+where
+    R: Read,
+    D: Delimit,
+{
+    let mut positions = Vec::new();
+
+    // a newline that is not in the file stands in for the
+    // line ending before byte 0, so a file opening with a
+    // delimiter needs no first round special case
+    let total = scan_from::<R, D>(bytes, chunk, 0, b'\n', |position| positions.push(position))?;
+
+    Ok((positions, total))
+}
+
+/// Call `found` with the absolute position of every anchored delimiter in
+/// `bytes`, in order, and return the number of bytes read. `bytes` starts at
+/// file offset `base` and follows the byte `before`.
+fn scan_from<R, D>(
+    mut bytes: R,
+    chunk: usize,
+    base: u64,
+    before: u8,
+    mut found: impl FnMut(u64),
+) -> Result<u64>
+where
+    R: Read,
+    D: Delimit,
+{
+    // fresh bytes per round: chunk changes how often the
+    // buffer refills and nothing else, per the carry
+    // argument below
+    let chunk = chunk.max(1);
+
+    let needle = needle::<D>();
     let finder = memmem::Finder::new(&needle);
 
     // buf holds the carry from the previous round followed
@@ -157,17 +190,14 @@ where
     //     base  = file offset of buf[1]
     //     buf[i] is at file offset base + i - 1
     //
-    // **note: buf[0] is a newline that is not in the file. it
-    //         stands in for the line ending before byte 0, so
-    //         a file opening with a delimiter needs no first
-    //         round special case
+    // **note: buf[0] starts as `before`, which `bytes` does
+    //         not hold
     let mut buf = vec![0u8; D::CARRY + chunk];
-    buf[0] = b'\n';
+    buf[0] = before;
 
     let mut filled = 1;
-    let mut base = 0u64;
+    let mut base = base;
     let mut total = 0u64;
-    let mut positions = Vec::new();
 
     loop {
         let n = read_some(&mut bytes, &mut buf[filled..])?;
@@ -192,7 +222,7 @@ where
         for i in finder.find_iter(&buf[..filled]) {
             // the match starts at the anchor, so the delimiter
             // is at buf[i + 1], at file offset base + i
-            positions.push(base + i as u64);
+            found(base + i as u64);
         }
 
         // why CARRY = WIDTH - 1 reports every delimiter
@@ -218,7 +248,7 @@ where
         filled = keep;
     }
 
-    Ok((positions, total))
+    Ok(total)
 }
 
 // ---
@@ -272,6 +302,154 @@ where
     D: Delimit,
 {
     let (positions, total) = scan::<R, D>(bytes, CHUNK)?;
+
+    Ok(frame::<D>(&positions, total))
+}
+
+// ---
+
+/// The length of each range when `threads` threads share `total` bytes. There
+/// are at most as many ranges as the file has reads of [`CHUNK`] bytes.
+#[cfg(any(unix, windows))]
+fn range_len(total: u64, threads: usize) -> u64 {
+    let ranges = (threads as u64).min(total.div_ceil(CHUNK as u64)).max(1);
+
+    total.div_ceil(ranges).max(1)
+}
+
+/// The `n`th range of `range_len` bytes in `total` bytes.
+#[cfg(any(unix, windows))]
+fn nth_range(n: usize, range_len: u64, total: u64) -> Range<u64> {
+    let start = n as u64 * range_len;
+
+    start..(start + range_len).min(total)
+}
+
+/// Absolute positions of every anchored delimiter in `total` bytes, found by
+/// running `scan_one` over each `range_len` of them on up to `threads`
+/// threads.
+#[cfg(any(unix, windows))]
+fn scan_ranges<F>(total: u64, range_len: u64, threads: usize, scan_one: F) -> Result<Vec<u64>>
+where
+    F: Fn(Range<u64>) -> Result<Vec<u64>> + Sync,
+{
+    let ranges = total.div_ceil(range_len) as usize;
+    let parts = crate::threads::run(ranges, threads, |n| {
+        scan_one(nth_range(n, range_len, total))
+    })?;
+
+    // a loop rather than concat, so each part is freed as
+    // soon as it is copied and the peak is one list
+    let mut positions = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+    for part in parts {
+        positions.extend(part);
+    }
+
+    Ok(positions)
+}
+
+/// Call `found` with the absolute position of every anchored delimiter that
+/// starts in `range` of `file`, which is `total` bytes long.
+#[cfg(any(unix, windows))]
+fn scan_file_range<D: Delimit>(
+    file: &File,
+    range: Range<u64>,
+    total: u64,
+    chunk: usize,
+    found: impl FnMut(u64),
+) -> Result<()> {
+    let before = match range.start {
+        0 => b'\n',
+        start => {
+            let mut byte = [0u8];
+            crate::pread::read_exact_at(file, &mut byte, start - 1)?;
+
+            byte[0]
+        }
+    };
+
+    // a delimiter on the last byte of the range ends
+    // DELIM.len() - 1 bytes past it. reading that far and
+    // no further finds it here and leaves one that starts
+    // at range.end to the next range
+    let end = (range.end + D::DELIM.len() as u64 - 1).min(total);
+    let bytes = crate::pread::ReadAt::new(file, range.start).take(end - range.start);
+
+    scan_from::<_, D>(bytes, chunk, range.start, before, found)?;
+
+    Ok(())
+}
+
+/// Absolute positions of every anchored delimiter that starts in `range` of
+/// `bytes`, searched in place.
+#[cfg(any(feature = "mmap", test))]
+fn scan_bytes_range<D: Delimit>(bytes: &[u8], range: Range<usize>) -> Vec<u64> {
+    let needle = needle::<D>();
+    let finder = memmem::Finder::new(&needle);
+
+    // the same bound as scan_file_range reads to
+    let end = (range.end + D::DELIM.len() - 1).min(bytes.len());
+    let mut positions = Vec::new();
+
+    // byte 0 has no newline before it to anchor on
+    if range.start == 0 && bytes[..end].starts_with(D::DELIM) {
+        positions.push(0);
+    }
+
+    let from = range.start.saturating_sub(1);
+    for i in finder.find_iter(&bytes[from..end]) {
+        positions.push((from + i + 1) as u64);
+    }
+
+    positions
+}
+
+/// Index every record of `file` on up to `threads` threads.
+#[cfg(any(unix, windows))]
+fn file_offsets<D: Delimit>(file: &File, threads: usize) -> Result<Vec<Offset>> {
+    let total = file.metadata()?.len();
+    let positions = scan_ranges(total, range_len(total, threads), threads, |range| {
+        let mut positions = Vec::new();
+        scan_file_range::<D>(file, range, total, CHUNK, |position| {
+            positions.push(position)
+        })?;
+
+        Ok(positions)
+    })?;
+
+    Ok(frame::<D>(&positions, total))
+}
+
+/// Count the records of `file` on up to `threads` threads.
+#[cfg(any(unix, windows))]
+fn file_count<D: Delimit>(file: &File, threads: usize) -> Result<usize> {
+    let total = file.metadata()?.len();
+    let range_len = range_len(total, threads);
+    let ranges = total.div_ceil(range_len) as usize;
+
+    // frame makes one record per delimiter, whichever
+    // kind the delimiter is
+    let counts = crate::threads::run(ranges, threads, |n| {
+        let mut count = 0usize;
+        let range = nth_range(n, range_len, total);
+        scan_file_range::<D>(file, range, total, CHUNK, |_| count += 1)?;
+
+        Ok(count)
+    })?;
+
+    Ok(counts.into_iter().sum())
+}
+
+/// Index every record of `bytes` on up to `threads` threads.
+#[cfg(feature = "mmap")]
+fn bytes_offsets<D: Delimit>(bytes: &[u8], threads: usize) -> Result<Vec<Offset>> {
+    let total = bytes.len() as u64;
+    let positions = scan_ranges(total, range_len(total, threads), threads, |range| {
+        Ok(scan_bytes_range::<D>(
+            bytes,
+            range.start as usize..range.end as usize,
+        ))
+    })?;
 
     Ok(frame::<D>(&positions, total))
 }
@@ -1258,6 +1436,41 @@ mod tests {
         }
     }
 
+    /// Sweep short dense inputs cut into ranges of every length, against the
+    /// definition.
+    fn ranges_agree_with_the_definition<D: Delimit>(delim: &str) {
+        for seed in 1..=120u64 {
+            let input = soup(seed, seed as usize * 3 % 200);
+
+            for range_len in 1..=input.len().max(1) {
+                let ranged: Vec<u64> = (0..input.len())
+                    .step_by(range_len)
+                    .flat_map(|start| {
+                        let end = (start + range_len).min(input.len());
+
+                        scan_bytes_range::<D>(&input, start..end)
+                    })
+                    .collect();
+
+                assert_eq!(
+                    ranged,
+                    positions_naive::<D>(&input),
+                    "{delim} disagreed at range length {range_len}, seed {seed}, \
+                     input {:?}",
+                    String::from_utf8_lossy(&input)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_scanned_in_ranges_of_any_length_hold_what_the_definition_says() {
+        ranges_agree_with_the_definition::<InitiatingDelim>(">");
+        ranges_agree_with_the_definition::<TerminatingDelim>("//");
+        ranges_agree_with_the_definition::<PairDelim>("@>");
+        ranges_agree_with_the_definition::<WideDelim>(">>>");
+    }
+
     #[test]
     fn the_scan_finds_exactly_what_the_definition_says_it_should() {
         // short dense inputs at every small chunk size: what
@@ -1911,6 +2124,34 @@ fn delim_of(format: Format) -> (&'static [u8], Delimiter) {
     }
 }
 
+/// Index every record of `file` as `format` on up to `threads` threads.
+#[cfg(any(unix, windows))]
+pub(crate) fn file_offsets_for(file: &File, format: Format, threads: usize) -> Result<Vec<Offset>> {
+    use crate::seq::fasta::FastaDelimiter;
+    use crate::seq::p7hmm::HmmDelimiter;
+    use crate::seq::stockholm::StockholmDelimiter;
+
+    match format {
+        Format::Fasta => file_offsets::<FastaDelimiter>(file, threads),
+        Format::Stockholm => file_offsets::<StockholmDelimiter>(file, threads),
+        Format::Hmm => file_offsets::<HmmDelimiter>(file, threads),
+    }
+}
+
+/// Index every record of `bytes` as `format` on up to `threads` threads.
+#[cfg(feature = "mmap")]
+fn bytes_offsets_for(bytes: &[u8], format: Format, threads: usize) -> Result<Vec<Offset>> {
+    use crate::seq::fasta::FastaDelimiter;
+    use crate::seq::p7hmm::HmmDelimiter;
+    use crate::seq::stockholm::StockholmDelimiter;
+
+    match format {
+        Format::Fasta => bytes_offsets::<FastaDelimiter>(bytes, threads),
+        Format::Stockholm => bytes_offsets::<StockholmDelimiter>(bytes, threads),
+        Format::Hmm => bytes_offsets::<HmmDelimiter>(bytes, threads),
+    }
+}
+
 /// Index every record in `bytes` as `format`.
 fn build_for<R: Read>(bytes: R, format: Format) -> Result<Vec<Offset>> {
     use crate::seq::fasta::FastaDelimiter;
@@ -1930,6 +2171,29 @@ pub fn count<R: Read>(bytes: R, format: Format) -> Result<usize> {
     while reader.advance()? {}
 
     Ok(reader.framed)
+}
+
+/// How many records the file at `path` holds, counted on `threads` threads.
+/// The count is the one [`count`] returns.
+///
+/// # Errors
+///
+/// A `threads` of 0 is an error.
+#[cfg(any(unix, windows))]
+pub fn count_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<usize> {
+    use crate::seq::fasta::FastaDelimiter;
+    use crate::seq::p7hmm::HmmDelimiter;
+    use crate::seq::stockholm::StockholmDelimiter;
+
+    crate::threads::check(threads)?;
+
+    let file = File::open(path)?;
+
+    match format {
+        Format::Fasta => file_count::<FastaDelimiter>(&file, threads),
+        Format::Stockholm => file_count::<StockholmDelimiter>(&file, threads),
+        Format::Hmm => file_count::<HmmDelimiter>(&file, threads),
+    }
 }
 
 /// One record's bytes at a time, framed out of a stream.
@@ -3012,6 +3276,24 @@ impl Framed<FileSource> {
         })
     }
 
+    /// Index the file at `path` as `format` on `threads` threads, parsing none
+    /// of it. The index is the one [`open`](Self::open) builds.
+    ///
+    /// # Errors
+    ///
+    /// A `threads` of 0 is an error.
+    pub fn open_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<Self> {
+        crate::threads::check(threads)?;
+
+        let source = FileSource::open(path)?;
+        let offsets = file_offsets_for(source.file(), format, threads)?;
+
+        Ok(Framed {
+            source,
+            index: Index::new(format, offsets),
+        })
+    }
+
     /// Index the file at `path` as whatever format it opens with.
     pub fn detect(path: impl AsRef<Path>) -> Result<Self> {
         let format = crate::format::detect_path(&path)?;
@@ -3044,6 +3326,37 @@ impl Framed<MmapSource> {
         //         alive
         let source = unsafe { MmapSource::open(path)? };
         let offsets = build_for(source.bytes(), format)?;
+
+        Ok(Framed {
+            source,
+            index: Index::new(format, offsets),
+        })
+    }
+
+    /// Map the file at `path` and index it as `format` on `threads` threads,
+    /// parsing none of it. The index is the one [`map`](Self::map) builds.
+    ///
+    /// # Errors
+    ///
+    /// A `threads` of 0 is an error.
+    ///
+    /// # Safety
+    ///
+    /// The file must not be modified or truncated while the value is alive;
+    /// see [`MmapSource::open`].
+    pub unsafe fn map_threaded(
+        path: impl AsRef<Path>,
+        format: Format,
+        threads: usize,
+    ) -> Result<Self> {
+        crate::threads::check(threads)?;
+
+        // SAFETY: the caller has promised, through this
+        //         function's own contract, not to modify
+        //         or truncate the file while the value is
+        //         alive
+        let source = unsafe { MmapSource::open(path)? };
+        let offsets = bytes_offsets_for(source.bytes(), format, threads)?;
 
         Ok(Framed {
             source,
@@ -3142,6 +3455,216 @@ mod framed_tests {
             assert_eq!(n, framed.len(), "{path}");
             assert!(framed.record(n).unwrap().is_none(), "{path}: past the end");
         }
+    }
+
+    /// Cut the file at `path` into ranges of each of `lengths` and compare
+    /// each ranged scan, read and in place, with one scan of the whole file.
+    fn ranges_find_what_one_scan_does<D: Delimit>(path: &str, lengths: impl Iterator<Item = u64>) {
+        let file = File::open(path).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let total = bytes.len() as u64;
+        let (whole, _) = scan::<_, D>(&bytes[..], CHUNK).unwrap();
+
+        // a small chunk, so a range of any length costs a
+        // small buffer and a long one refills several times
+        let read_range = |range: Range<u64>| {
+            let mut positions = Vec::new();
+            scan_file_range::<D>(&file, range, total, 4096, |position| {
+                positions.push(position)
+            })?;
+
+            Ok(positions)
+        };
+
+        for range_len in lengths {
+            let read = scan_ranges(total, range_len, 1, read_range).unwrap();
+            assert_eq!(read, whole, "{path} read at range length {range_len}");
+
+            let in_place = scan_ranges(total, range_len, 1, |range| {
+                Ok(scan_bytes_range::<D>(
+                    &bytes,
+                    range.start as usize..range.end as usize,
+                ))
+            })
+            .unwrap();
+            assert_eq!(
+                in_place, whole,
+                "{path} in place at range length {range_len}"
+            );
+        }
+
+        // the sweep above runs every range on the calling
+        // thread; these lengths give four threads many
+        // ranges each
+        for range_len in [1, 7, 100, 1000] {
+            let read = scan_ranges(total, range_len, 4, read_range).unwrap();
+            assert_eq!(read, whole, "{path} on 4 threads at {range_len}");
+        }
+    }
+
+    #[test]
+    fn a_fixture_scanned_in_ranges_of_any_length_holds_what_one_scan_finds() {
+        use crate::seq::fasta::FastaDelimiter;
+        use crate::seq::p7hmm::HmmDelimiter;
+        use crate::seq::stockholm::StockholmDelimiter;
+
+        let len = |path: &str| std::fs::metadata(path).unwrap().len();
+
+        let fasta = fixture!("proteins.fa");
+        ranges_find_what_one_scan_does::<FastaDelimiter>(fasta, 1..=len(fasta));
+
+        let stockholm = fixture!("families.sto");
+        ranges_find_what_one_scan_does::<StockholmDelimiter>(stockholm, 1..=len(stockholm));
+
+        // every length takes 17 s on this fixture's 61 kB.
+        // lengths 1 to 3 still put a cut at every byte, and
+        // at every place in the three byte pattern
+        let hmm = fixture!("models.hmm");
+        let doubling = (2..16).map(|n| 1u64 << n);
+        ranges_find_what_one_scan_does::<HmmDelimiter>(hmm, (1..=3).chain(doubling));
+    }
+
+    #[test]
+    fn a_file_is_cut_into_no_more_ranges_than_it_has_reads() {
+        let chunk = CHUNK as u64;
+
+        assert_eq!(range_len(10 * chunk, 4), 10 * chunk / 4);
+        assert_eq!(range_len(2 * chunk, 8), chunk);
+        assert_eq!(range_len(chunk / 2, 8), chunk / 2);
+        assert_eq!(range_len(0, 8), 1);
+    }
+
+    #[test]
+    fn a_file_framed_on_several_threads_has_the_index_one_thread_builds() {
+        for (path, format) in FIXTURES {
+            let serial = Framed::open(path, format).unwrap();
+
+            for threads in 1..=4 {
+                let threaded = Framed::open_threaded(path, format, threads).unwrap();
+
+                assert_eq!(threaded.format(), format, "{path}");
+                assert_eq!(
+                    threaded.index().offsets(),
+                    serial.index().offsets(),
+                    "{path} on {threads} threads"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn a_file_mapped_on_several_threads_has_the_index_one_thread_builds() {
+        for (path, format) in FIXTURES {
+            let serial = unsafe { Framed::map(path, format) }.unwrap();
+
+            for threads in 1..=4 {
+                let threaded = unsafe { Framed::map_threaded(path, format, threads) }.unwrap();
+
+                assert_eq!(
+                    threaded.index().offsets(),
+                    serial.index().offsets(),
+                    "{path} on {threads} threads"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_counted_on_several_threads_holds_what_one_thread_counts() {
+        for (path, format) in FIXTURES {
+            let serial = count(File::open(path).unwrap(), format).unwrap();
+
+            for threads in 1..=4 {
+                assert_eq!(
+                    count_threaded(path, format, threads).unwrap(),
+                    serial,
+                    "{path} on {threads} threads"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_count_over_many_ranges_is_the_number_of_records() {
+        use crate::seq::p7hmm::HmmDelimiter;
+
+        let path = fixture!("models.hmm");
+        let file = File::open(path).unwrap();
+        let total = file.metadata().unwrap().len();
+        let serial = count(File::open(path).unwrap(), Format::Hmm).unwrap();
+
+        for range_len in [1, 7, 100, 1000] {
+            let ranges = total.div_ceil(range_len) as usize;
+            let counted: usize = (0..ranges)
+                .map(|n| {
+                    let mut count = 0;
+                    let range = nth_range(n, range_len, total);
+                    scan_file_range::<HmmDelimiter>(&file, range, total, 4096, |_| count += 1)
+                        .unwrap();
+
+                    count
+                })
+                .sum();
+
+            assert_eq!(counted, serial, "range length {range_len}");
+        }
+    }
+
+    #[test]
+    fn counting_on_zero_threads_is_an_error() {
+        let (path, format) = FIXTURES[0];
+
+        assert!(count_threaded(path, format, 0).is_err());
+    }
+
+    #[test]
+    fn a_file_of_several_reads_is_framed_and_counted_the_same_on_several_threads() {
+        // the fixtures are each shorter than one read, so
+        // they are never cut. this is long enough for
+        // four ranges of the size open_threaded really uses
+        let record = b">seq some words\nACDEFGHIKLMNPQRSTVWY\nACDEFGHIK\n";
+        let bytes = record.repeat(3 * CHUNK / record.len() + 1);
+        let path = std::env::temp_dir().join(format!("libsail-ranges-{}.fa", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+
+        let serial = Framed::open(&path, Format::Fasta).unwrap();
+        for threads in 2..=4 {
+            let threaded = Framed::open_threaded(&path, Format::Fasta, threads).unwrap();
+            assert_eq!(
+                threaded.index().offsets(),
+                serial.index().offsets(),
+                "{threads} threads"
+            );
+
+            #[cfg(feature = "mmap")]
+            {
+                let mapped =
+                    unsafe { Framed::map_threaded(&path, Format::Fasta, threads) }.unwrap();
+                assert_eq!(
+                    mapped.index().offsets(),
+                    serial.index().offsets(),
+                    "{threads} threads, mapped"
+                );
+            }
+
+            assert_eq!(
+                count_threaded(&path, Format::Fasta, threads).unwrap(),
+                serial.len(),
+                "{threads} threads"
+            );
+        }
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn framing_on_zero_threads_is_an_error() {
+        let (path, format) = FIXTURES[0];
+
+        assert!(Framed::open_threaded(path, format, 0).is_err());
+        #[cfg(feature = "mmap")]
+        assert!(unsafe { Framed::map_threaded(path, format, 0) }.is_err());
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub mod seq;
 #[cfg(any(unix, windows))]
 pub mod source;
 pub mod tbl;
+#[cfg(any(unix, windows))]
+mod threads;
 
 pub use error::{Error, ErrorKind, Result};
 

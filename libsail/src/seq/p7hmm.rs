@@ -836,6 +836,20 @@ impl Hmm {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Hmm::new(File::open(path)?)
     }
+
+    /// Read and parse every profile in the file at `path` on `threads`
+    /// threads. The collection is the one [`open`](Self::open) builds.
+    ///
+    /// # Errors
+    ///
+    /// A `threads` of 0 is an error.
+    #[cfg(any(unix, windows))]
+    pub fn open_threaded(path: impl AsRef<Path>, threads: usize) -> Result<Self> {
+        let records =
+            crate::parse::file_threaded::<HmmParser>(path.as_ref(), Format::Hmm, threads)?;
+
+        Ok(Hmm { records })
+    }
 }
 
 impl Indexable for Hmm {
@@ -1409,6 +1423,27 @@ mod tests {
         assert_eq!(hmm.len(), 0);
         assert!(hmm.is_empty());
         assert_eq!(hmm.iter().count(), 0);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_file_opened_on_several_threads_holds_the_profiles_one_thread_parses() {
+        let path = fixture!("models.hmm");
+        let serial = Hmm::open(path).unwrap();
+
+        for threads in 1..=4 {
+            assert_eq!(
+                Hmm::open_threaded(path, threads).unwrap(),
+                serial,
+                "{threads} threads"
+            );
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn opening_on_zero_threads_is_an_error() {
+        assert!(Hmm::open_threaded(fixture!("models.hmm"), 0).is_err());
     }
 
     #[test]
