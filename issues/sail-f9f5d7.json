@@ -1,0 +1,32 @@
+{
+  "id": "sail-f9f5d7",
+  "title": "How do several threads parse one long FASTA record?",
+  "body": "`Fasta::open_threaded`, proposed in sail-d7f873, gives each record to one thread. That thread reads the record and calls `FastaParser::parse` on its bytes. A FASTA file with one record much longer than the rest waits on the thread that holds it.\n\n`FastaRecord` holds its sequence as one buffer.\n\n```rust\npub struct FastaRecord {\n    pub name: Vec<u8>,\n    pub extra: Vec<u8>,\n    pub seq: Vec<u8>,\n}\n```\n\nThe question is how several threads parse one long record into that one `seq`. Two facts constrain every answer.\n\n- A thread that starts inside a record cannot tell from its own bytes whether they finish the header line. The thread before it can.\n- The length of `seq` is not known until the record's line breaks are counted.\n\nWhichever option wins, the work stays behind `Fasta::open_threaded` and changes no public API. `Stockholm` and `Hmm` are not affected, because their parsers need a whole record.\n\n## Options\n\nNo option is favoured yet. The choice waits on a measurement of sail-d7f873 on a file of a few long records, such as the `concat-long` benchmark.\n\n| option | reads of the record | extra copies of the sequence | cost |\n|---|---|---|---|\n| Count, then write | 2 | 0 | Two passes, and the threads must agree on where each one writes |\n| Strip in parts, then join | 1 | 1 | Peak memory of twice the sequence while the parts are joined |\n| Leave long records to one thread | 1 | 0 | The milestone's goal for long records is not met |\n\n- Count, then write. Each thread counts the sequence bytes in its part. `libsail` sums the counts and allocates `seq` once. Each thread then writes its part into its own slice of `seq`.\n- Strip in parts, then join. Each thread copies its part into a buffer of its own, with the line breaks removed. `libsail` then copies the parts into one `seq`.\n- Leave long records to one thread. This is right only if the measurement shows a small gap.\n\n## Open\n\n- How long a record must be before several threads share it.\n- Whether the first two options differ enough in speed to matter. Nobody has measured either.",
+  "type": "decision",
+  "status": "open",
+  "priority": 3,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [
+    "sail-d7f873"
+  ],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-02T23:07:12.895999152Z",
+  "updated_at": "2026-12-02T23:07:12.895999152Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "661847c",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
