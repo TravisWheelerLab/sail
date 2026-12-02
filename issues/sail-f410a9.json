@@ -1,0 +1,32 @@
+{
+  "id": "sail-f410a9",
+  "title": "A cargo feature lets the caller run the threaded jobs",
+  "body": "Each threaded function in sail-1fcd2c takes a thread count, as `Framed::open_threaded(path, format, threads)` does in sail-de81be. `libsail` starts that many scoped `std` threads and joins them before it returns. A caller that already runs a thread pool gets those threads beside its own for the length of the call.\n\n## Proposal\n\nA cargo feature, off by default, adds a second form of each threaded function. The second form takes a function in place of the thread count. `libsail` calls that function with a number of jobs and a job. The function runs the job once for each number below the count, on whatever threads the caller chooses.\n\nA caller with `rayon` writes the function in three lines.\n\n```rust\nlet run = |n: usize, job: &(dyn Fn(usize) + Sync)| {\n    (0..n).into_par_iter().for_each(job)\n};\n```\n\n- `libsail` gains no dependency, because the caller writes the function.\n- `libsail` still decides what the jobs are and in what order their results are joined. No chunk or per-chunk result reaches the caller.\n- The second forms return what the forms with a thread count return.\n- The forms with a thread count stay the default, and the docs of the feature are the only place the second forms appear.\n\n## Cost\n\n`libsail` cannot keep one read buffer per thread when it does not start the threads. We expect it to keep a small pool of buffers behind a lock, taken once per job.\n\n## Open\n\n- The name of the feature.\n- The suffix of the second forms.",
+  "type": "feature",
+  "status": "open",
+  "priority": 4,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [
+    "sail-de81be"
+  ],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-02T23:10:26.879608855Z",
+  "updated_at": "2026-12-02T23:10:26.879608855Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "661847c",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
