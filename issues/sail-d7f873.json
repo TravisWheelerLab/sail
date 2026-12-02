@@ -3,7 +3,7 @@
   "title": "`Fasta`, `Stockholm` and `Hmm` open a file on several threads",
   "body": "`Fasta`, `Stockholm` and `Hmm` are the collections that hold every record of a file, parsed and in memory. Each has the same constructor.\n\n```rust\npub fn open(path: impl AsRef<Path>) -> Result<Self>;\n```\n\n`open` calls `new`, which does three things on the calling thread. It reads the whole file into one `Vec<u8>`. It frames that into records with `build_index`. It hands each record's bytes to the format's parser, which is `FastaParser::parse`, `StockholmParser::parse` or `HmmParser::parse`. Each parser takes the bytes of one whole record and returns one owned record. A parse failure is reported as `record {i} at byte {start}`, followed by the parser's message.\n\n## Proposal\n\nThe same function on each of the three collections.\n\n```rust\npub fn open_threaded(\n    path: impl AsRef<Path>,\n    threads: usize,\n) -> Result<Self>;\n```\n\n- It returns the same collection as `open`, for every file and every thread count.\n- It frames the file with the threaded scan of sail-de81be.\n- It shares the records among the threads by their bytes, in runs that are contiguous in the file. Each thread reads its run front to back with positioned reads and calls the existing parser on each record.\n- When records fail to parse on more than one thread, it returns the error of the earliest record in the file, with the message `open` gives.\n- The thread count follows the rules of sail-de81be. A count of 1 starts no thread, and a count of 0 is an error.\n\nOne thread parses each record. A FASTA file with one record much longer than the rest waits on the thread that holds it.\n\nNo thread holds the whole file, so we expect peak memory below that of `open`, which holds the file and the records together. That is not measured.\n\n## Rejected\n\n- Reading the whole file into one `Vec<u8>` and parsing from it on several threads. It keeps the file and the records in memory together, as `open` does. The milestone defers a source held in memory.\n\n## Out of scope\n\n- Several threads sharing one long FASTA record. It is sail-f9f5d7, behind the same `Fasta::open_threaded`. The milestone's goal for long records is met when that child lands.\n- The `new` constructors, which take a `Read` and stay on one thread.\n\n## Cost\n\nThree public functions are added to `libsail`, with no dependency.",
   "type": "feature",
-  "status": "open",
+  "status": "in_progress",
   "priority": 2,
   "labels": [
     "libsail"
@@ -13,11 +13,11 @@
     "sail-de81be"
   ],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/a50dbc87",
+  "lease_expires": "2026-12-03T00:08:54.445747165Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:06:22.082079533Z",
-  "updated_at": "2026-12-02T23:21:05.307642752Z",
+  "updated_at": "2026-12-02T23:53:54.445747165Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
