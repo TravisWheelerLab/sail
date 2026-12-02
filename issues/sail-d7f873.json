@@ -17,11 +17,20 @@
   "lease_expires": "2026-12-03T00:08:54.445747165Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:06:22.082079533Z",
-  "updated_at": "2026-12-02T23:53:54.445747165Z",
+  "updated_at": "2026-12-02T23:55:29.410571835Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "6ae3560e",
+      "at": "2026-12-02T23:55:29.410571265Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Built on `dev` and not yet committed. `open_threaded` is on `Fasta`, `Stockholm` and `Hmm`, and all three call the private `parse::file_threaded`. Each thread reads its run of records in reads of at least 1 MiB. A test with several malformed alignments checks that the error is the one `Stockholm::new` reports.",
+      "commit": "661847c",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
