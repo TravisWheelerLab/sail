@@ -1,0 +1,30 @@
+{
+  "id": "sail-de81be",
+  "title": "`Framed` scans a file on several threads",
+  "body": "`Framed` holds a file and its `Index`. Two constructors build that index by scanning the whole file on the calling thread.\n\n```rust\nimpl Framed<FileSource> {\n    pub fn open(path: impl AsRef<Path>, format: Format) -> Result<Self>;\n}\n\nimpl Framed<MmapSource> {\n    pub unsafe fn map(path: impl AsRef<Path>, format: Format) -> Result<Self>;\n}\n```\n\nBoth call the private `scan` in `index.rs`. `scan` reads 1 MiB at a time and uses `memmem` to find every newline followed by the format's delimiter. It returns the position of each match. The private `frame` then turns those positions and the file's length into one `Offset` per record.\n\nA match is decided by the bytes of the pattern alone. A thread that starts in the middle of the file can therefore find every delimiter in its part without reading what came before.\n\n## Proposal\n\n```rust\nimpl Framed<FileSource> {\n    pub fn open_threaded(\n        path: impl AsRef<Path>,\n        format: Format,\n        threads: usize,\n    ) -> Result<Self>;\n}\n\nimpl Framed<MmapSource> {\n    pub unsafe fn map_threaded(\n        path: impl AsRef<Path>,\n        format: Format,\n        threads: usize,\n    ) -> Result<Self>;\n}\n```\n\n- Each returns the same `Framed` as its serial form, for every file and every thread count.\n- `libsail` divides the file into one contiguous range per thread, by arithmetic. Each thread scans its range as `scan` does today. It also reads the few bytes around its cuts that the pattern can span, so that exactly one thread reports each delimiter.\n- The threads' position lists, joined in file order, are the list the serial `scan` returns. `frame` runs on it unchanged.\n- `open_threaded` reads with positioned reads into one 1 MiB buffer per thread. `map_threaded` reads the map in place.\n- A count of 1 scans on the calling thread and starts no thread. A count of 0 is an error. `libsail` starts fewer threads than asked when the file has fewer 1 MiB reads than threads.\n- The threads are scoped `std` threads, started and joined inside the call.\n\nThe milestone describes a chunk whose first bytes may finish a delimiter line. That case does not arise here, because framing records only where each delimiter starts.\n\nThe tests cut every fixture into ranges of every length from one byte to the whole file, and compare each result with the serial index. That puts a cut at every byte of every fixture.\n\n## Rejected\n\n- Threaded forms on the six format wrappers, such as `IndexedFasta::open` and `MmapFasta`, in this issue. That is eight constructors at once. A later child can add them.\n- One function that returns an `Index` from a path. The caller would pass the path again to `Framed::with_index`, and nothing would check that the two paths match.\n- `NonZeroUsize` for the thread count. Callers hold a `usize` and would convert at every call.\n- A count of 0 meaning 1. Zero would then silently mean something.\n\n## Out of scope\n\nNeither of these has an issue yet.\n\n- Record names. `Index::build_named` names every record during its scan, and a threaded form is a separate child of sail-1fcd2c.\n- A threaded `Framed::detect`. A caller that does not know the format calls `format::detect_path` first.\n\n## Cost\n\nTwo public functions are added to `libsail`, with no dependency.\n\nsail-7656e8 measured framing on 4 threads with a warm cache at 3.5 times the speed of 1 thread, on 1.1 GiB of protein in 2.8 M records. Reading cold from an uncompressed file gained about 10%. Its slowdown on 24 long records came from a search for record boundaries and from buffers that grew to a whole record. This design does neither, so we expect no slowdown there. That is not yet measured.\n\n## Open\n\n- The suffix `_threaded`.",
+  "type": "feature",
+  "status": "open",
+  "priority": 2,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-02T23:02:03.35657274Z",
+  "updated_at": "2026-12-02T23:02:03.35657274Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "661847c",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
