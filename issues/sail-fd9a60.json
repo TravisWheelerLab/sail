@@ -1,0 +1,32 @@
+{
+  "id": "sail-fd9a60",
+  "title": "A `Source` holds the whole file in memory",
+  "body": "`Source` is the trait for bytes read at an offset. It has two implementations. `FileSource` reads each range from the file with a positioned read. `MmapSource` maps the file and returns slices of the map, and it is `unsafe` to open and needs the `mmap` feature. A caller picks one by the constructor it calls, as with `Framed::open` and `Framed::map`.\n\nBoth read from the file every time. A caller that passes over the whole file twice relies on the page cache for the second pass.\n\n## Proposal\n\nA third `Source` owns the whole file as one `Vec<u8>`. A constructor reads the file into that `Vec` on several threads and frames it in the same pass, since each thread can scan the bytes it has just read. Later reads are slices of the `Vec`.\n\nWe want it for these reasons.\n\n- A pipe, stdin or a compressed stream can be read into it. Those inputs can then use the threaded operations of sail-1fcd2c, which need to read at offsets.\n- A second pass no longer depends on the page cache. On a network file system, or when memory is short, the second read of a file can go back to storage.\n- The file cannot change between two passes.\n- It needs no `unsafe` and no feature.\n- The `Vec` is the read buffer, so the constructor allocates nothing else.\n- A caller that already holds the bytes can use them as a source.\n\n## Cost\n\n- The source holds memory equal to the file's size, and the kernel cannot reclaim it as it can the page cache. A caller that builds an output as large as the file holds twice the file.\n- A file larger than memory cannot use it, so it cannot be the only fast path.\n\n## Open\n\n- Whether two passes run faster this way than over a `FileSource`. The first pass pays to fault in fresh memory, and the second pass saves one copy from the page cache. Nobody has measured it. The `concat` benchmarks are the place to test it.\n- The name of the source and of its constructors.\n- Whether one type both owns a `Vec<u8>` and borrows bytes the caller holds, or whether those are two types.",
+  "type": "feature",
+  "status": "open",
+  "priority": 3,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [
+    "sail-d7f873"
+  ],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-02T23:10:26.889898806Z",
+  "updated_at": "2026-12-02T23:10:26.889898806Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "661847c",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
