@@ -3,7 +3,7 @@
   "title": "`index::count_threaded` counts a file's records on several threads",
   "body": "`index::count` returns how many records a stream holds.\n\n```rust\npub fn count<R: Read>(bytes: R, format: Format) -> Result<usize>;\n```\n\nIt reads the whole stream on the calling thread with a `Reader` and keeps only the count. A `Read` gives up its bytes once and in order, so several threads cannot share one.\n\n## Proposal\n\n```rust\npub fn count_threaded(\n    path: impl AsRef<Path>,\n    format: Format,\n    threads: usize,\n) -> Result<usize>;\n```\n\n- It returns what `count` returns for the same file, for every thread count.\n- It divides the file into one range per thread and scans each range as sail-de81be does. Each thread counts its matches and stores no positions, so memory does not grow with the file.\n- The private `frame` makes one record for each match, for both kinds of delimiter. We therefore expect the sum of the threads' counts to equal `count`'s result. The tests check that against `count`, over every fixture and every range length from one byte to the whole file.\n- It reads with positioned reads into one 1 MiB buffer per thread.\n- The thread count follows the rules of sail-de81be. A count of 1 starts no thread, and a count of 0 is an error.\n\n## Rejected\n\n- A form over a mapped file. A count passes over the file once and keeps nothing, and we know of no gain from a map in that case. The form would also be `unsafe` and need the `mmap` feature.\n\n## Cost\n\nOne public function is added to `libsail`, with no dependency.",
   "type": "feature",
-  "status": "open",
+  "status": "in_progress",
   "priority": 2,
   "labels": [
     "libsail"
@@ -13,11 +13,11 @@
     "sail-de81be"
   ],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/a50dbc87",
+  "lease_expires": "2026-12-03T00:08:48.828981546Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:02:50.293482442Z",
-  "updated_at": "2026-12-02T23:02:50.293482442Z",
+  "updated_at": "2026-12-02T23:53:48.828981546Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
