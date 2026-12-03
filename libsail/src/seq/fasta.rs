@@ -997,6 +997,17 @@ mod tests {
 
     #[cfg(any(unix, windows))]
     #[test]
+    fn far_more_threads_than_records_hold_the_records_one_thread_parses() {
+        let path = fixture!("proteins.fa");
+
+        assert_eq!(
+            Fasta::open_threaded(path, 100_000).unwrap(),
+            Fasta::open(path).unwrap()
+        );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
     fn opening_on_zero_threads_is_an_error() {
         assert!(Fasta::open_threaded(fixture!("proteins.fa"), 0).is_err());
     }

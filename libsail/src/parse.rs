@@ -55,18 +55,19 @@ where
         return Ok(Vec::new());
     };
     let end = last.start + last.n_bytes as u64;
+    let jobs = threads.min(offsets.len());
 
-    // one run of records per thread, cut where the bytes
-    // divide evenly, so each thread reads one stretch of
+    // one run of records per job, cut where the bytes
+    // divide evenly, so each job reads one stretch of
     // the file front to back
     let cut = |n: usize| {
-        let at = end / threads as u64 * n as u64;
+        let at = end / jobs as u64 * n as u64;
 
         offsets.partition_point(|o| o.start < at)
     };
 
-    let parts = crate::threads::run(threads, threads, |n| {
-        let last_run = n + 1 == threads;
+    let parts = crate::threads::run(jobs, threads, |n| {
+        let last_run = n + 1 == jobs;
         let run = cut(n)..if last_run { offsets.len() } else { cut(n + 1) };
 
         parse_run::<P>(&file, &offsets, run)

@@ -53,19 +53,42 @@ where
         }
     };
 
-    let outcomes: Vec<_> = std::thread::scope(|scope| {
-        // the calling thread is one of the workers
-        let spawned: Vec<_> = (1..workers).map(|_| scope.spawn(work)).collect();
-        let own = work();
+    let (outcomes, refused) = std::thread::scope(|scope| {
+        let mut spawned = Vec::with_capacity(workers - 1);
+        let mut refused = None;
 
-        std::iter::once(own)
+        // the calling thread is one of the workers
+        for _ in 1..workers {
+            match std::thread::Builder::new().spawn_scoped(scope, work) {
+                Ok(handle) => spawned.push(handle),
+                Err(e) => {
+                    // no job is handed out after this, so the
+                    // started workers stop after their current one
+                    next.store(jobs, Ordering::Relaxed);
+                    refused = Some(e);
+                    break;
+                }
+            }
+        }
+        let own = if refused.is_none() {
+            work()
+        } else {
+            (Vec::new(), None)
+        };
+
+        let outcomes: Vec<_> = std::iter::once(own)
             .chain(spawned.into_iter().map(|handle| {
                 handle
                     .join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             }))
-            .collect()
+            .collect();
+
+        (outcomes, refused)
     });
+    if let Some(e) = refused {
+        return Err(e.into());
+    }
 
     let mut done = Vec::with_capacity(jobs);
     let mut failed: Option<(usize, Error)> = None;
