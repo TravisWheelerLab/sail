@@ -15,7 +15,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T22:55:16.89996928Z",
-  "updated_at": "2026-12-03T03:46:50.402766693Z",
+  "updated_at": "2026-12-03T08:16:39.585125475Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -34,6 +34,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "The `read-against-bespoke` builders, run by hand at 9801344 on a server with two Intel Xeon Platinum 8568Y+ processors. Each run was bound to one processor and its memory. Times are the minimum of 3 runs, in seconds, for the whole process.\n\nA 21.5 GB file of 100 M protein records:\n\n| threads | bespoke, warm | on `Framed`, warm | ratio | bespoke, cold | on `Framed`, cold | ratio |\n|---|---|---|---|---|---|---|\n| 16 | 6.14 | 6.72 | 1.09 | 12.03 | 12.38 | 1.03 |\n| 32 | 5.32 | 6.28 | 1.18 | 11.78 | 12.04 | 1.02 |\n| 48 | 5.10 | 6.14 | 1.20 | 11.09 | 12.06 | 1.09 |\n\nA 90 GB file of 2.57 M nucleotide records:\n\n| threads | bespoke, warm | on `Framed`, warm | ratio | bespoke, cold | on `Framed`, cold | ratio |\n|---|---|---|---|---|---|---|\n| 16 | 7.62 | 9.61 | 1.26 | 34.12 | 33.72 | 0.99 |\n| 32 | 6.27 | 8.27 | 1.32 | 33.11 | 32.72 | 0.99 |\n| 48 | 6.24 | 8.01 | 1.28 | 30.74 | 32.78 | 1.07 |\n\n`read check` passed on both files, so the two builders made the same bytes. Neither builder gained much past 16 threads when warm. On the 90 GB file at 48 threads the bespoke reader spent 143 s of processor time in the kernel and 10 s outside it, over 6.2 s of wall time. The builder on `Framed` spent 123 s and 44 s. Nobody has profiled where the kernel time goes. The peak memory of the builder on `Framed` was twice that of the bespoke reader, because the mapped file counts toward it.",
       "commit": "9801344",
+      "branch": "dev"
+    },
+    {
+      "id": "50dba4a1",
+      "at": "2026-12-03T08:16:39.585124715Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "State at e9471a9. Landed: threaded framing, counting and opening (21feb92); a `Framed` builder that records names and lengths in the framing pass, for every format (4a04e57, b567582, e9471a9); and `Framed::block_reader`, which reads a plain file a block at a time (b7cca25). On an AMD Ryzen 7 9800X3D, a caller that builds one buffer of residues on these takes 0.96 to 0.99 times a bespoke parallel reader on 2.66 M short records, and 0.81 to 0.99 times on 32 long ones, at 4 and 8 threads.\n\nTwo decisions in the body above have changed. Jack approved `Piece::Part`, so a `BlockReader` does hand a caller part of a record that is longer than its block. The scan's own chunks and results still stay private. The body also has no builder in it. The builder replaced the idea of one threaded constructor for each combination.\n\nStill open under this milestone: sharing one long FASTA record among threads (sail-f9f5d7), a source held in memory (sail-fd9a60), the caller's own executor (sail-f410a9), parsed records in storage the caller lends (sail-6ae7d8), and how `Fasta` stores its records (sail-127322).",
+      "commit": "e9471a9",
       "branch": "dev"
     }
   ],
