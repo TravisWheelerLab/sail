@@ -9,6 +9,14 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-03
+
+`libsail` frames, counts and parses a file on several threads. A `Framed`
+builder records each record's name and length in the same pass.
+`Framed::block_reader` hands out the records of a plain file a block at a time.
+No change breaks the API of 0.4.4. The minor moves to mark the size of the
+change.
+
 ### Added
 
 - `Framed::builder` returns a `FramedBuilder`, with one method for each thing a
@@ -289,7 +297,8 @@ read one record at a time.
 First release: FASTA, Stockholm, HMMER3 p7hmm and the BLAST, HMMER and nail hit
 tables, with the `collection`, `parse` and `source` layers behind them.
 
-[Unreleased]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.4.4...HEAD
+[Unreleased]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.5.0...HEAD
+[0.5.0]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.4.4...libsail-v0.5.0
 [0.4.4]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.4.3...libsail-v0.4.4
 [0.4.3]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.4.2...libsail-v0.4.3
 [0.4.2]: https://github.com/TravisWheelerLab/sail/compare/libsail-v0.4.1...libsail-v0.4.2
