@@ -15,7 +15,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T22:55:16.89996928Z",
-  "updated_at": "2026-12-03T02:31:31.077142807Z",
+  "updated_at": "2026-12-03T03:46:50.402766693Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -26,6 +26,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "Threaded framing is at the memory floor of the test machine, an AMD Ryzen 7 9800X3D, so more threads cannot speed it up there. Measured at 21feb92 with a warm cache on 1 GiB files, inside one process.\n\n| what | 1 thread | 2 | 4 | 8 |\n|---|---|---|---|---|\n| positioned reads of the whole file, no search | 28 ms | 20 ms | 20 ms | 19 ms |\n| `memchr` over the mapped file, pages already touched | 19 ms | 19 ms | 19 ms | 19 ms |\n| `Framed::open_threaded`, 32 long records | 41 ms | 25 ms | 20 ms | 19 ms |\n| `Framed::open_threaded`, 2.66 M short records | 81 ms | 45 ms | 28 ms | 26 ms |\n\nNo read of 1 GiB from memory finished in under about 19 ms at any thread count. On long records framing reaches that at 4 threads. On short records it stays about 6 ms above it. Of that, joining the threads' position lists took 1.6 ms and `frame` took 2.7 ms, both on one thread. The first touch of a mapped file cost about 2 ms over a second pass, so page faults are not the limit. A caller that makes a second pass over the file after framing pays the same 19 ms again.",
       "commit": "2f3492f",
+      "branch": "dev"
+    },
+    {
+      "id": "fc8bd9b6",
+      "at": "2026-12-03T03:46:50.402765933Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "The `read-against-bespoke` builders, run by hand at 9801344 on a server with two Intel Xeon Platinum 8568Y+ processors. Each run was bound to one processor and its memory. Times are the minimum of 3 runs, in seconds, for the whole process.\n\nA 21.5 GB file of 100 M protein records:\n\n| threads | bespoke, warm | on `Framed`, warm | ratio | bespoke, cold | on `Framed`, cold | ratio |\n|---|---|---|---|---|---|---|\n| 16 | 6.14 | 6.72 | 1.09 | 12.03 | 12.38 | 1.03 |\n| 32 | 5.32 | 6.28 | 1.18 | 11.78 | 12.04 | 1.02 |\n| 48 | 5.10 | 6.14 | 1.20 | 11.09 | 12.06 | 1.09 |\n\nA 90 GB file of 2.57 M nucleotide records:\n\n| threads | bespoke, warm | on `Framed`, warm | ratio | bespoke, cold | on `Framed`, cold | ratio |\n|---|---|---|---|---|---|---|\n| 16 | 7.62 | 9.61 | 1.26 | 34.12 | 33.72 | 0.99 |\n| 32 | 6.27 | 8.27 | 1.32 | 33.11 | 32.72 | 0.99 |\n| 48 | 6.24 | 8.01 | 1.28 | 30.74 | 32.78 | 1.07 |\n\n`read check` passed on both files, so the two builders made the same bytes. Neither builder gained much past 16 threads when warm. On the 90 GB file at 48 threads the bespoke reader spent 143 s of processor time in the kernel and 10 s outside it, over 6.2 s of wall time. The builder on `Framed` spent 123 s and 44 s. Nobody has profiled where the kernel time goes. The peak memory of the builder on `Framed` was twice that of the bespoke reader, because the mapped file counts toward it.",
+      "commit": "9801344",
       "branch": "dev"
     }
   ],
