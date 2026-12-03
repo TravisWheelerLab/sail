@@ -21,10 +21,14 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
   runs scoped `std` threads for the length of the call and gains no dependency.
 - `Framed::builder` returns a `FramedBuilder`, with one method for each thing a
   scan can do beside framing. `threads` sets the thread count, `names` records
-  every record's name, and `lengths` records every FASTA record's sequence
-  length. `open` reads the file and `map` maps it.
-- `Index::lengths`, `Index::length` and `Index::has_lengths` read the sequence
-  lengths a builder recorded. `Index::write` does not save them.
+  every record's name, and `lengths` records every record's length. `open`
+  reads the file and `map` maps it.
+- `Index::lengths`, `Index::length` and `Index::has_lengths` read the lengths a
+  builder recorded. `Index::write` does not save them.
+- `seq::len_of` reads a record's length from its raw bytes: the residues of a
+  FASTA record, the columns of a Stockholm alignment, and the model length of a
+  profile. `stockholm::len_of` is new, beside `fasta::len_of` and
+  `p7hmm::leng_of`.
 - `Framed::block_reader` returns a `BlockReader` over a range of records. It
   reads a plain file a block at a time, 1 MiB unless `block_size` says
   otherwise, and hands out each record as a `Piece`. A record no longer than a

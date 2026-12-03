@@ -335,6 +335,35 @@ pub fn name_of(record: &[u8]) -> Option<&[u8]> {
     None
 }
 
+/// The width in columns in the bytes of one framed alignment, read without
+/// parsing it: the residues on every row of the first sequence.
+pub fn len_of(record: &[u8]) -> usize {
+    let mut first: Option<&[u8]> = None;
+    let mut width = 0;
+
+    for line in lines(record) {
+        let Some((tag, rest)) = split_first_bytes(line.trim_ascii_end()) else {
+            continue;
+        };
+
+        // as in name_of
+        if tag.starts_with(b"//") {
+            break;
+        }
+        if tag.starts_with(b"#") {
+            continue;
+        }
+
+        // an interleaved alignment repeats each sequence's
+        // name once for each block
+        if *first.get_or_insert(tag) == tag {
+            width += rest.len();
+        }
+    }
+
+    width
+}
+
 /// The lines of `bytes`, split at each `\n` as `slice::split` splits them.
 fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut start = 0;

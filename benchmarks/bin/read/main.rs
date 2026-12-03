@@ -10,10 +10,10 @@
 //! read open       <path>   Fasta::open
 //! ```
 //!
-//! `bespoke` and `framed` build the same thing: every record's residues in one
-//! buffer with [`DELIM`] between records and [`SENTINEL`] after the last, where
-//! each record starts in it, and each record's name. They take their thread
-//! count from `RAYON_NUM_THREADS`.
+//! `bespoke`, `framed` and `framed-read` build the same thing: every record's
+//! residues in one buffer with [`DELIM`] between records and [`SENTINEL`] after
+//! the last, where each record starts in it, and each record's name. They take
+//! their thread count from `RAYON_NUM_THREADS`.
 //!
 //! `needletail` and `open` each end with the name and the residues of each
 //! record in memory, in the library's own layout.
@@ -34,15 +34,16 @@ mod bespoke;
 const DELIM: u8 = b'%';
 const SENTINEL: u8 = b'$';
 
-/// Groups of records for each thread in the copy of [`framed`], so that a
-/// thread with short records can take work from one with long ones.
+/// Groups of records for each thread in the copy.
+//
+// more than one, so that a thread with short records can
+// take work from a thread with long ones
 const GROUPS_PER_THREAD: usize = 16;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// What the bespoke reader builds: every record's residues in one buffer with
-/// [`DELIM`] between records, where each record starts in it, and each
-/// record's name.
+/// What the bespoke reader builds: one buffer of residues, where each record
+/// starts in it, and each record's name.
 #[derive(PartialEq)]
 struct SequenceFileData {
     seq: Vec<u8>,
@@ -144,11 +145,6 @@ fn builder(path: &Path) -> FramedBuilder {
 
 /// Build what [`bespoke`] builds from records libsail has already found,
 /// named and measured.
-//
-// libsail's length leaves out every ASCII whitespace byte,
-// and copy_residues leaves out only line endings. the two
-// agree on a file with no other whitespace in its sequence,
-// which is every file the bespoke reader is run on here
 fn join<S: Source + Sync>(framed: &Framed<S>) -> Result<SequenceFileData> {
     let threads = rayon::current_num_threads();
     let index = framed.index();
@@ -201,6 +197,11 @@ fn join<S: Source + Sync>(framed: &Framed<S>) -> Result<SequenceFileData> {
                     let at = start_positions[n] - base;
                     let len = lens[n] as usize;
 
+                    // libsail's length leaves out every ASCII
+                    // whitespace byte, and copy_residues only
+                    // line endings. the two agree on a file
+                    // with no other whitespace in its
+                    // sequence, as the fixtures are
                     copy_residues(residues(bytes), &mut part[at..at + len]);
                     part[at + len] = end_of(n);
                 }

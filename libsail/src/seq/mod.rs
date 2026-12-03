@@ -20,6 +20,16 @@ pub fn name_of(format: Format, record: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// A record's length, read from its framed bytes without parsing: FASTA
+/// residues, Stockholm columns, or a profile's model length. `0` if none.
+pub fn len_of(format: Format, record: &[u8]) -> u64 {
+    match format {
+        Format::Fasta => fasta::len_of(record) as u64,
+        Format::Stockholm => stockholm::len_of(record) as u64,
+        Format::Hmm => p7hmm::leng_of(record).unwrap_or(0) as u64,
+    }
+}
+
 /// Decode `bytes`, naming what they were so a failure says where it happened.
 pub(crate) fn as_str<'a>(bytes: &'a [u8], what: &str) -> crate::Result<&'a str> {
     match std::str::from_utf8(bytes) {
