@@ -15,7 +15,7 @@
   "lease_expires": "2026-12-03T09:03:07.011412801Z",
   "defer_until": null,
   "created_at": "2026-12-03T08:19:31.597821603Z",
-  "updated_at": "2026-12-03T08:54:00.078137001Z",
+  "updated_at": "2026-12-03T09:03:08.511408959Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -34,6 +34,14 @@
       "author": "Jack Roddy/86f5c1aa",
       "text": "The server has transparent huge pages set to `madvise`, so the runs in the body put the output buffer on 4 KiB pages. Neither program calls `madvise` on its output. On the desktop, turning huge pages off cost 22 to 29% of wall time at 4 threads. Nobody has measured the cost at 16 or 48 threads, where more threads fault on the same address space at once.",
       "commit": "16156f9",
+      "branch": "dev"
+    },
+    {
+      "id": "80a46e67",
+      "at": "2026-12-03T09:03:08.511407959Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "`READ_HUGE_PAGES`, added in 897ea5f, halves wall time on the server with two Intel Xeon Platinum 8568Y+ processors. Each run was bound to the physical cores and memory of one processor, with a warm cache, on the 90 GB file of 2.57 M nucleotide records. Another user's job had about 10 busy threads on the same processor, so absolute times are noisier than in the body. The runs alternated with and without the setting, back to back. Times are seconds for the whole process, the faster of 2 runs.\n\n| program | threads | huge pages | wall | kernel | user | minor faults |\n|---|---|---|---|---|---|---|\n| `bespoke` | 16 | no | 8.37 | 76.3 | 9.3 | 22.0 M |\n| `bespoke` | 16 | yes | 3.92 | 45.9 | 11.9 | 0.13 M |\n| `framed-read` | 16 | no | 8.84 | 74.3 | 16.5 | 22.0 M |\n| `framed-read` | 16 | yes | 4.52 | 47.5 | 18.9 | 0.16 M |\n| `bespoke` | 32 | no | 7.04 | 107.6 | 10.1 | 22.0 M |\n| `bespoke` | 32 | yes | 2.79 | 63.2 | 14.7 | 0.14 M |\n| `framed-read` | 32 | no | 7.24 | 103.9 | 16.9 | 22.0 M |\n| `framed-read` | 32 | yes | 2.98 | 62.4 | 21.5 | 0.17 M |\n\nThe server has transparent huge pages set to `madvise`, so without the call the output buffer is faulted in 22 M pages of 4 KiB. With it, both programs run 2.1 to 2.5 times faster. The ratio of `framed-read` to `bespoke` moves from about 1.03 to between 1.07 and 1.15.\n\nKernel time is still 45 to 63 s with huge pages. On the desktop, `perf` put the remainder on zeroing fresh pages and on the copy that `pread` makes from the page cache.\n\nThe gain belongs to the caller that owns the output buffer. What is left for `libsail` is whether its own large allocations want the same call: the lists that a `Framed` builder fills and the block reader's buffers. On this file they are small. On the 100 M-record protein file they are not, and nobody has measured them.",
+      "commit": "897ea5f",
       "branch": "dev"
     }
   ],
