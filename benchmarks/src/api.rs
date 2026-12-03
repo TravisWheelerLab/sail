@@ -239,12 +239,12 @@ fn benches() -> Vec<Bench> {
                 threads: Threads::One,
             },
             candidate: Row {
-                name: "Framed::open_threaded",
+                name: "FramedBuilder::open",
                 sub: "run",
                 threads: Threads::Many,
             },
             against: Against::Libsail,
-            mechanism: "Framed::open_threaded divides the file into one range for each thread. The threads scan their ranges at the same time.",
+            mechanism: "FramedBuilder::open divides the file into one range for each thread. The threads scan their ranges at the same time.",
             cases: &[
                 Case {
                     input: Input::Short,

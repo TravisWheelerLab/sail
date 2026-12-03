@@ -4011,16 +4011,6 @@ impl Framed<FileSource> {
         })
     }
 
-    /// Index the file at `path` as `format` on `threads` threads, parsing none
-    /// of it. The index is the one [`open`](Self::open) builds.
-    ///
-    /// # Errors
-    ///
-    /// A `threads` of 0 is an error.
-    pub fn open_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<Self> {
-        Framed::builder(path, format).threads(threads).open()
-    }
-
     /// Index the file at `path` as whatever format it opens with.
     pub fn detect(path: impl AsRef<Path>) -> Result<Self> {
         let format = crate::format::detect_path(&path)?;
@@ -4058,29 +4048,6 @@ impl Framed<MmapSource> {
             source,
             index: Index::new(format, offsets),
         })
-    }
-
-    /// Map the file at `path` and index it as `format` on `threads` threads,
-    /// parsing none of it. The index is the one [`map`](Self::map) builds.
-    ///
-    /// # Errors
-    ///
-    /// A `threads` of 0 is an error.
-    ///
-    /// # Safety
-    ///
-    /// The file must not be modified or truncated while the value is alive;
-    /// see [`MmapSource::open`].
-    pub unsafe fn map_threaded(
-        path: impl AsRef<Path>,
-        format: Format,
-        threads: usize,
-    ) -> Result<Self> {
-        // SAFETY: the caller has promised, through this
-        //         function's own contract, not to modify
-        //         or truncate the file while the value is
-        //         alive
-        unsafe { Framed::builder(path, format).threads(threads).map() }
     }
 }
 
@@ -4569,24 +4536,6 @@ mod framed_tests {
         assert_eq!(range_len(0, 8), 1);
     }
 
-    #[test]
-    fn a_file_framed_on_several_threads_has_the_index_one_thread_builds() {
-        for (path, format) in FIXTURES {
-            let serial = Framed::open(path, format).unwrap();
-
-            for threads in 1..=4 {
-                let threaded = Framed::open_threaded(path, format, threads).unwrap();
-
-                assert_eq!(threaded.format(), format, "{path}");
-                assert_eq!(
-                    threaded.index().offsets(),
-                    serial.index().offsets(),
-                    "{path} on {threads} threads"
-                );
-            }
-        }
-    }
-
     #[cfg(feature = "mmap")]
     #[test]
     fn a_file_mapped_on_several_threads_has_the_index_one_thread_builds() {
@@ -4594,7 +4543,8 @@ mod framed_tests {
             let serial = unsafe { Framed::map(path, format) }.unwrap();
 
             for threads in 1..=4 {
-                let threaded = unsafe { Framed::map_threaded(path, format, threads) }.unwrap();
+                let threaded =
+                    unsafe { Framed::builder(path, format).threads(threads).map() }.unwrap();
 
                 assert_eq!(
                     threaded.index().offsets(),
@@ -4657,7 +4607,7 @@ mod framed_tests {
     fn a_file_of_several_reads_is_framed_and_counted_the_same_on_several_threads() {
         // the fixtures are each shorter than one read, so
         // they are never cut. this is long enough for
-        // four ranges of the size open_threaded really uses
+        // four ranges of the size the builder really uses
         let record = b">seq some words\nACDEFGHIKLMNPQRSTVWY\nACDEFGHIK\n";
         let bytes = record.repeat(3 * CHUNK / record.len() + 1);
         let path = std::env::temp_dir().join(format!("libsail-ranges-{}.fa", std::process::id()));
@@ -4665,7 +4615,10 @@ mod framed_tests {
 
         let serial = Framed::open(&path, Format::Fasta).unwrap();
         for threads in 2..=4 {
-            let threaded = Framed::open_threaded(&path, Format::Fasta, threads).unwrap();
+            let threaded = Framed::builder(&path, Format::Fasta)
+                .threads(threads)
+                .open()
+                .unwrap();
             assert_eq!(
                 threaded.index().offsets(),
                 serial.index().offsets(),
@@ -4675,7 +4628,8 @@ mod framed_tests {
             #[cfg(feature = "mmap")]
             {
                 let mapped =
-                    unsafe { Framed::map_threaded(&path, Format::Fasta, threads) }.unwrap();
+                    unsafe { Framed::builder(&path, Format::Fasta).threads(threads).map() }
+                        .unwrap();
                 assert_eq!(
                     mapped.index().offsets(),
                     serial.index().offsets(),
@@ -5027,6 +4981,8 @@ mod framed_tests {
 
         assert!(Framed::builder(path, format).threads(0).open().is_err());
         assert!(Framed::builder(path, format).threads(0).load().is_err());
+        #[cfg(feature = "mmap")]
+        assert!(unsafe { Framed::builder(path, format).threads(0).map() }.is_err());
     }
 
     #[test]
@@ -5299,15 +5255,6 @@ mod framed_tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn framing_on_zero_threads_is_an_error() {
-        let (path, format) = FIXTURES[0];
-
-        assert!(Framed::open_threaded(path, format, 0).is_err());
-        #[cfg(feature = "mmap")]
-        assert!(unsafe { Framed::map_threaded(path, format, 0) }.is_err());
     }
 
     #[test]

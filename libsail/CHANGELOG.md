@@ -11,18 +11,17 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
 
 ### Added
 
-- `Framed::open_threaded` and `Framed::map_threaded` build a file's index on
-  several threads. Each returns the index its serial form builds.
+- `Framed::builder` returns a `FramedBuilder`, with one method for each thing a
+  scan can do beside framing. `threads` sets the thread count, `names` records
+  every record's name, and `lengths` records every record's length. `open`
+  reads the file and `map` maps it. On any thread count, the builder finds the
+  offsets that `Framed::open` finds.
 - `index::count_threaded` counts the records of a file on several threads.
 - `Fasta::open_threaded`, `Stockholm::open_threaded` and `Hmm::open_threaded`
   read and parse a file on several threads. One thread parses each record, so a
   record much longer than the rest is not shared.
 - Each of these takes a thread count, and a count of 0 is an error. `libsail`
   runs scoped `std` threads for the length of the call and gains no dependency.
-- `Framed::builder` returns a `FramedBuilder`, with one method for each thing a
-  scan can do beside framing. `threads` sets the thread count, `names` records
-  every record's name, and `lengths` records every record's length. `open`
-  reads the file and `map` maps it.
 - `Index::lengths`, `Index::length` and `Index::has_lengths` read the lengths a
   builder recorded. `Index::write` does not save them.
 - `seq::len_of` reads a record's length from its raw bytes: the residues of a

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! frame reference <path>   Framed::open, on one thread
-//! frame run       <path>   Framed::open_threaded
+//! frame run       <path>   FramedBuilder::open, on several threads
 //! ```
 //!
 //! `run` takes its thread count from `RAYON_NUM_THREADS`, which is the
@@ -29,7 +29,7 @@ fn main() -> ExitCode {
 
     let records = match sub.as_str() {
         "reference" => open(path),
-        "run" => open_threaded(path),
+        "run" => builder_open(path),
         other => {
             eprintln!("unknown subcommand {other:?}");
             return ExitCode::FAILURE;
@@ -54,10 +54,13 @@ fn open(path: &Path) -> Result<usize> {
     Ok(Framed::open(path, Format::Fasta)?.len())
 }
 
-fn open_threaded(path: &Path) -> Result<usize> {
+fn builder_open(path: &Path) -> Result<usize> {
     let threads: usize = std::env::var("RAYON_NUM_THREADS")
         .map_err(|_| "run needs RAYON_NUM_THREADS")?
         .parse()?;
 
-    Ok(Framed::open_threaded(path, Format::Fasta, threads)?.len())
+    Ok(Framed::builder(path, Format::Fasta)
+        .threads(threads)
+        .open()?
+        .len())
 }
