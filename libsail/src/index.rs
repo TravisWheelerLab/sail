@@ -4145,7 +4145,13 @@ impl<S: Source> BlockReader<'_, S> {
                 if o.start < self.held.start || record_end > self.held.end {
                     // one read brings in this record and as
                     // many of the ones after it as fit
-                    let fill = (self.end()? - o.start).min(self.block_size as u64) as usize;
+                    // offsets out of file order can put the
+                    // range's end before this record
+                    let fill = self
+                        .end()?
+                        .saturating_sub(o.start)
+                        .max(o.n_bytes as u64)
+                        .min(self.block_size as u64) as usize;
                     self.buf.resize(fill, 0);
                     self.framed.source.read_at(o.start, &mut self.buf)?;
                     self.held = o.start..o.start + fill as u64;
@@ -5218,6 +5224,26 @@ mod framed_tests {
                             "{path} record {n} at {block_size}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_reader_over_offsets_in_reverse_hands_out_each_record_framed() {
+        for (path, format) in FIXTURES {
+            let forward = Framed::open(path, format).unwrap();
+            let mut offsets = forward.index().offsets().unwrap().to_vec();
+            offsets.reverse();
+            let framed = Framed::with_index(path, Index::new(format, offsets)).unwrap();
+
+            for block_size in [1, 7, 64, 4096, 1 << 20] {
+                for (n, bytes, _) in read_in_blocks(&framed, 0..framed.len(), block_size) {
+                    assert_eq!(
+                        bytes,
+                        &framed.record(n).unwrap().unwrap()[..],
+                        "{path} record {n} at {block_size}"
+                    );
                 }
             }
         }
