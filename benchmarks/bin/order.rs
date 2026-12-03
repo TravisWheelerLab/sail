@@ -45,20 +45,12 @@ fn main() -> ExitCode {
 
     let path = Path::new(path);
 
-    let line: Result<String, Box<dyn std::error::Error>> = IndexedFasta::open(path)
-        .map_err(Into::into)
-        .and_then(|c| {
-            // between building the index and reading through
-            // it: what is being timed is the reads
-            evict(path)?;
-
-            match sub.as_str() {
-                "reference" => scattered(&c),
-                "run" => forward(&c),
-                other => Err(format!("unknown subcommand {other:?}").into()),
-            }
-        })
-        .map(|n| format!("residues={n}"));
+    let residues = match sub.as_str() {
+        "reference" => scattered(path),
+        "run" => forward(path),
+        other => Err(format!("unknown subcommand {other:?}").into()),
+    };
+    let line = residues.map(|n| format!("residues={n}"));
 
     match line {
         Ok(line) => {
@@ -74,64 +66,80 @@ fn main() -> ExitCode {
     }
 }
 
-/// Drop the file's pages, so the reads that follow reach the disk.
-fn evict(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+/// Total residues over a draw read in the permutation's order.
+fn scattered(path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
+    let c = IndexedFasta::open(path)?;
+
+    // between building the index and reading through it:
+    // what is being timed is the reads. dropping the file's
+    // pages makes the reads that follow reach the disk
     let file = File::open(path)?;
 
     // SAFETY: the fd is open for the length of the call, and
     //         posix_fadvise reads no memory through it --
     //         0, 0 names the whole file
     let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    drop(file);
 
     if rc != 0 {
         return Err(format!("posix_fadvise failed with {rc}").into());
     }
 
-    Ok(())
-}
-
-/// Total residues over a draw read in the permutation's order.
-fn scattered(c: &IndexedFasta) -> Result<u64, Box<dyn std::error::Error>> {
-    let total = enough(c)?;
-
-    // sample only chose positions, so every pread happens in
-    // this sum
-    let residues: u64 = c.sample(SAMPLE, SEED).iter().map(|r| r.len() as u64).sum();
-
-    check(residues, total)
-}
-
-/// Total residues over the same draw read in the file's order.
-fn forward(c: &IndexedFasta) -> Result<u64, Box<dyn std::error::Error>> {
-    let total = enough(c)?;
-
-    let residues: u64 = c
-        .sample_in_order(SAMPLE, SEED)
-        .map(|r| r.len() as u64)
-        .sum();
-
-    check(residues, total)
-}
-
-/// The record count, once it is known to be enough to draw from.
-//
-// both combinators panic when asked for more than there is,
-// and a panic mid-measurement is the worse diagnostic
-fn enough(c: &IndexedFasta) -> Result<usize, Box<dyn std::error::Error>> {
+    // both combinators panic when asked for more than there
+    // is, and a panic mid-measurement is the worse diagnostic
     let total = c.len();
 
     if total < SAMPLE {
         return Err(format!("{total} records, need {SAMPLE} to sample").into());
     }
 
-    Ok(total)
+    // sample only chose positions, so every pread happens in
+    // this sum
+    let residues: u64 = c.sample(SAMPLE, SEED).iter().map(|r| r.len() as u64).sum();
+
+    // a draw that read nothing would otherwise land in the
+    // table as a very fast run
+    if residues < SAMPLE as u64 {
+        return Err(format!("{SAMPLE} of {total} records summed to {residues} residues").into());
+    }
+
+    Ok(residues)
 }
 
-/// The residue total, once it is known the reads came back with something.
-//
-// a draw that read nothing would otherwise land in the
-// table as a very fast run
-fn check(residues: u64, total: usize) -> Result<u64, Box<dyn std::error::Error>> {
+/// Total residues over the same draw read in the file's order.
+fn forward(path: &Path) -> Result<u64, Box<dyn std::error::Error>> {
+    let c = IndexedFasta::open(path)?;
+
+    // between building the index and reading through it:
+    // what is being timed is the reads. dropping the file's
+    // pages makes the reads that follow reach the disk
+    let file = File::open(path)?;
+
+    // SAFETY: the fd is open for the length of the call, and
+    //         posix_fadvise reads no memory through it --
+    //         0, 0 names the whole file
+    let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    drop(file);
+
+    if rc != 0 {
+        return Err(format!("posix_fadvise failed with {rc}").into());
+    }
+
+    // both combinators panic when asked for more than there
+    // is, and a panic mid-measurement is the worse diagnostic
+    let total = c.len();
+
+    if total < SAMPLE {
+        return Err(format!("{total} records, need {SAMPLE} to sample").into());
+    }
+
+    let residues: u64 = c
+        .sample_in_order(SAMPLE, SEED)
+        .map(|r| r.len() as u64)
+        .sum();
+
+    // a draw that read nothing would otherwise land in the
+    // table as a very fast run
     if residues < SAMPLE as u64 {
         return Err(format!("{SAMPLE} of {total} records summed to {residues} residues").into());
     }
