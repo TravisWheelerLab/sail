@@ -36,7 +36,11 @@ pub trait Source {
 
     /// Fill `buf` with the bytes at `start`.
     fn read_at(&self, start: u64, buf: &mut [u8]) -> io::Result<()> {
-        buf.copy_from_slice(&self.range(start, buf.len())?);
+        let bytes = self.range(start, buf.len())?;
+        if bytes.len() < buf.len() {
+            return Err(short());
+        }
+        buf.copy_from_slice(&bytes);
 
         Ok(())
     }
@@ -186,4 +190,26 @@ fn short() -> io::Error {
     // the string, and a source failing differently would
     // read as a different bug
     io::Error::new(io::ErrorKind::UnexpectedEof, "failed to fill whole buffer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source whose `range` returns one byte fewer than asked.
+    struct ShortSource;
+
+    impl Source for ShortSource {
+        fn range(&self, _: u64, len: usize) -> io::Result<Cow<'_, [u8]>> {
+            Ok(Cow::Owned(vec![0; len.saturating_sub(1)]))
+        }
+    }
+
+    #[test]
+    fn read_at_over_a_range_that_returns_short_is_an_unexpected_eof() {
+        let mut buf = [0u8; 4];
+        let err = ShortSource.read_at(0, &mut buf).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
 }
