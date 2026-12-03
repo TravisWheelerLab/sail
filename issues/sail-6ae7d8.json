@@ -17,7 +17,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.899602289Z",
-  "updated_at": "2026-12-03T00:29:21.225863179Z",
+  "updated_at": "2026-12-03T02:27:42.265743895Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -36,6 +36,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "Thread scaling at 21feb92 on an AMD Ryzen 7 9800X3D, warm cache, minimum of 5 runs, 1 GiB files. Times are in ms at 1, 2, 4 and 8 threads.\n\n| run | file | 1 | 2 | 4 | 8 |\n|---|---|---|---|---|---|\n| `Framed::open_threaded` | short records | 84 | 49 | 32 | 27 |\n| `Framed::map_threaded` | short records | 68 | 41 | 33 | 30 |\n| `Framed::open_threaded` | long records | 50 | 28 | 21 | 20 |\n| `concat reference` | short records | 619 | 343 | 211 | 158 |\n| `concat framed-threaded` | short records | 675 | 397 | 283 | 248 |\n| `concat reference` | long records | 389 | 209 | 123 | 93 |\n| `concat framed-threaded` | long records | 204 | 127 | 113 | 113 |\n\nFraming stops gaining near 20 ms, which is about 50 GB/s over 1 GiB. We think that is the memory bandwidth of this machine and not a serial step, but nobody has checked it with a profiler. On long records the `framed-threaded` caller does half the work of the reference on 1 thread and then stops gaining at 4 threads. It reads the file from memory three times, to frame, to count and to copy. The reference reads it twice. A design for lent storage should parse in the same pass that frames, while each chunk is in the CPU cache.",
       "commit": "21feb92",
+      "branch": "dev"
+    },
+    {
+      "id": "b976a86f",
+      "at": "2026-12-03T02:27:42.265742835Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "A correction to the two measurement notes above. Most of the gap they report came from the caller code in the benchmark and not from `libsail`. The benchmark is now `read-against-bespoke`, and its candidate is a caller written on `Framed::map_threaded`. That caller takes each length and name in one pass and copies in groups of records. On an AMD Ryzen 7 9800X3D with a warm cache it takes 178 ms against 213 ms for the bespoke reader on short records at 4 threads, and 108 ms against 118 ms on long records. At 8 threads it takes 162 ms against 159 ms on short records and 110 ms against 91 ms on long ones. The candidate reads the file from memory once more than the bespoke reader does, because it frames and counts in separate passes. Each pass over 1 GiB takes about 20 ms at 8 threads and does not get faster with more threads.",
+      "commit": "2f3492f",
       "branch": "dev"
     }
   ],
