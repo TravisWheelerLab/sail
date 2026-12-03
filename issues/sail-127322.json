@@ -3,7 +3,7 @@
   "title": "How does `Fasta` hold its records in memory?",
   "body": "`Fasta` is the collection that holds every record of a FASTA file in memory. It holds a `Vec<FastaRecord>`, and each record owns three buffers.\n\n```rust\npub struct FastaRecord {\n    pub name: Vec<u8>,\n    pub extra: Vec<u8>,\n    pub seq: Vec<u8>,\n}\n```\n\n`Fasta` lends its records through the `Indexable` trait. `get(n)` returns `&FastaRecord`, and the trait requires whatever `get` returns to implement `Borrow<FastaRecord>`.\n\nA file of 2.66 M records therefore costs 8 M allocations. Measured at 21feb92 on an AMD Ryzen 7 9800X3D with a warm cache, on 1 GiB of such records, `Fasta::open_threaded` took 197 ms on 4 threads. Dropping the collection afterwards took 283 ms on one thread. A bespoke parallel reader, written to join every sequence into one buffer, read the same file in 209 ms in total.\n\nThis issue is about how `libsail` stores records it owns. Where `libsail` writes when a caller supplies the destination is sail-6ae7d8, and either question can be answered without the other.\n\n## Options\n\nNobody has built or measured the second or third option.\n\n| option | allocations | what changes for a caller |\n|---|---|---|\n| Keep one owned record per entry | 3 per record | Nothing |\n| One buffer per record | 1 per record | The three public fields become methods |\n| Packed buffers | A few per collection | `get` can no longer return `&FastaRecord` |\n\n- Keep one owned record per entry. This is the layout today, with the cost measured above.\n- One buffer per record. A record owns one `Vec<u8>` that holds the name, the rest of the header and the sequence, with two positions that divide it. `get` still returns a reference to a record.\n- Packed buffers. The collection owns one buffer of every sequence and one of every header. A record is a set of positions in them. No `FastaRecord` exists in memory to lend. `get` would return a borrowed view, which needs a change to the `Borrow` bound on `Indexable`. Or `get` would build an owned `FastaRecord` on each call, which allocates on every access.\n\n## Cost\n\nThe second and third options change public API of `libsail`, so either is a breaking release.\n\n`FastaRecord::reverse` changes a record in place. A packed layout has to say what that means for a record that is a view.\n\n## Open\n\n- Whether `Stockholm` and `Hmm` have the same problem. `StockholmRecord` holds several lists and maps of `Vec<u8>`, and `HmmModel` holds several `Vec<f32>`. Nobody has timed building or dropping either.\n- Whether packed buffers are one contiguous run or one block per thread. Several threads fill them, and a thread does not know the size of what comes before it until that is parsed.\n- How much of the 283 ms comes from freeing on a different thread from the one that allocated.",
   "type": "decision",
-  "status": "open",
+  "status": "closed",
   "priority": 4,
   "labels": [
     "libsail"
@@ -15,16 +15,19 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T00:29:45.590379572Z",
-  "updated_at": "2026-12-03T02:10:23.695407276Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T08:36:21.235183828Z",
+  "closed_at": "2026-12-03T08:36:21.235183828Z",
+  "close_reason": "Dropped by Jack. Owned records held in memory are not the fast path. A caller that wants speed reads through `Framed` and its block reader. Jack sees no straightforward layout for `Fasta` that is faster and still lends each record at no cost, as `get` does today by returning a `&FastaRecord`.",
+  "resolution": "dropped",
   "notes": [],
   "stamps": {
     "created": {
       "commit": "21feb92",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "16156f9",
+      "branch": "dev"
+    }
   }
 }
