@@ -404,21 +404,6 @@ fn scan_bytes_range<D: Delimit>(bytes: &[u8], range: Range<usize>) -> Vec<u64> {
 }
 
 #[cfg(any(unix, windows))]
-fn file_offsets<D: Delimit>(file: &File, threads: usize) -> Result<Vec<Offset>> {
-    let total = file.metadata()?.len();
-    let positions = scan_ranges(total, range_len(total, threads), threads, |range| {
-        let mut positions = Vec::new();
-        scan_file_range::<D>(file, range, total, CHUNK, |position| {
-            positions.push(position)
-        })?;
-
-        Ok(positions)
-    })?;
-
-    Ok(frame::<D>(&positions, total))
-}
-
-#[cfg(any(unix, windows))]
 fn file_count<D: Delimit>(file: &File, threads: usize) -> Result<usize> {
     let total = file.metadata()?.len();
     let range_len = range_len(total, threads);
@@ -437,14 +422,20 @@ fn file_count<D: Delimit>(file: &File, threads: usize) -> Result<usize> {
     Ok(counts.into_iter().sum())
 }
 
-#[cfg(feature = "mmap")]
-fn bytes_offsets<D: Delimit>(bytes: &[u8], threads: usize) -> Result<Vec<Offset>> {
-    let total = bytes.len() as u64;
+/// Index every record of the `total` bytes that `window` lends, on up to
+/// `threads` threads.
+#[cfg(any(unix, windows))]
+fn offsets_in<D, W>(
+    total: u64,
+    threads: usize,
+    window: impl Fn() -> W + Sync,
+) -> Result<Vec<Offset>>
+where
+    D: Delimit,
+    W: Window,
+{
     let positions = scan_ranges(total, range_len(total, threads), threads, |range| {
-        Ok(scan_bytes_range::<D>(
-            bytes,
-            range.start as usize..range.end as usize,
-        ))
+        window().positions::<D>(range, total)
     })?;
 
     Ok(frame::<D>(&positions, total))
@@ -2339,6 +2330,10 @@ impl Measure for WholeMeasure {
 trait Window {
     /// The `len` bytes at `start`, until the next call.
     fn window(&mut self, start: u64, len: usize) -> Result<&[u8]>;
+
+    /// Absolute positions of every anchored delimiter that starts in `range`
+    /// of the file's `total` bytes.
+    fn positions<D: Delimit>(&self, range: Range<u64>, total: u64) -> Result<Vec<u64>>;
 }
 
 #[cfg(any(unix, windows))]
@@ -2355,6 +2350,15 @@ impl Window for FileWindow<'_> {
 
         Ok(&self.buf)
     }
+
+    fn positions<D: Delimit>(&self, range: Range<u64>, total: u64) -> Result<Vec<u64>> {
+        let mut positions = Vec::new();
+        scan_file_range::<D>(self.file, range, total, CHUNK, |position| {
+            positions.push(position)
+        })?;
+
+        Ok(positions)
+    }
 }
 
 #[cfg(any(feature = "mmap", test))]
@@ -2364,6 +2368,13 @@ struct SliceWindow<'a>(&'a [u8]);
 impl Window for SliceWindow<'_> {
     fn window(&mut self, start: u64, len: usize) -> Result<&[u8]> {
         Ok(&self.0[start as usize..][..len])
+    }
+
+    fn positions<D: Delimit>(&self, range: Range<u64>, _: u64) -> Result<Vec<u64>> {
+        Ok(scan_bytes_range::<D>(
+            self.0,
+            range.start as usize..range.end as usize,
+        ))
     }
 }
 
@@ -2689,28 +2700,30 @@ fn found_in_for<W: Window>(
 /// Index every record of `file` as `format` on up to `threads` threads.
 #[cfg(any(unix, windows))]
 pub(crate) fn file_offsets_for(file: &File, format: Format, threads: usize) -> Result<Vec<Offset>> {
-    use crate::seq::fasta::FastaDelimiter;
-    use crate::seq::p7hmm::HmmDelimiter;
-    use crate::seq::stockholm::StockholmDelimiter;
+    let total = file.metadata()?.len();
 
-    match format {
-        Format::Fasta => file_offsets::<FastaDelimiter>(file, threads),
-        Format::Stockholm => file_offsets::<StockholmDelimiter>(file, threads),
-        Format::Hmm => file_offsets::<HmmDelimiter>(file, threads),
-    }
+    offsets_for(format, total, threads, || FileWindow {
+        file,
+        buf: Vec::new(),
+    })
 }
 
-/// Index every record of `bytes` as `format` on up to `threads` threads.
-#[cfg(feature = "mmap")]
-fn bytes_offsets_for(bytes: &[u8], format: Format, threads: usize) -> Result<Vec<Offset>> {
+/// [`offsets_in`], with the delimiter of `format`.
+#[cfg(any(unix, windows))]
+fn offsets_for<W: Window>(
+    format: Format,
+    total: u64,
+    threads: usize,
+    window: impl Fn() -> W + Sync,
+) -> Result<Vec<Offset>> {
     use crate::seq::fasta::FastaDelimiter;
     use crate::seq::p7hmm::HmmDelimiter;
     use crate::seq::stockholm::StockholmDelimiter;
 
     match format {
-        Format::Fasta => bytes_offsets::<FastaDelimiter>(bytes, threads),
-        Format::Stockholm => bytes_offsets::<StockholmDelimiter>(bytes, threads),
-        Format::Hmm => bytes_offsets::<HmmDelimiter>(bytes, threads),
+        Format::Fasta => offsets_in::<FastaDelimiter, W>(total, threads, window),
+        Format::Stockholm => offsets_in::<StockholmDelimiter, W>(total, threads, window),
+        Format::Hmm => offsets_in::<HmmDelimiter, W>(total, threads, window),
     }
 }
 
@@ -3857,15 +3870,7 @@ impl Framed<FileSource> {
     ///
     /// A `threads` of 0 is an error.
     pub fn open_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<Self> {
-        crate::threads::check(threads)?;
-
-        let source = FileSource::open(path)?;
-        let offsets = file_offsets_for(source.file(), format, threads)?;
-
-        Ok(Framed {
-            source,
-            index: Index::new(format, offsets),
-        })
+        Framed::builder(path, format).threads(threads).open()
     }
 
     /// Index the file at `path` as whatever format it opens with.
@@ -3923,19 +3928,11 @@ impl Framed<MmapSource> {
         format: Format,
         threads: usize,
     ) -> Result<Self> {
-        crate::threads::check(threads)?;
-
         // SAFETY: the caller has promised, through this
         //         function's own contract, not to modify
         //         or truncate the file while the value is
         //         alive
-        let source = unsafe { MmapSource::open(path)? };
-        let offsets = bytes_offsets_for(source.bytes(), format, threads)?;
-
-        Ok(Framed {
-            source,
-            index: Index::new(format, offsets),
-        })
+        unsafe { Framed::builder(path, format).threads(threads).map() }
     }
 }
 
@@ -4136,35 +4133,12 @@ impl FramedBuilder {
 
         let source = FileSource::open(&self.path)?;
         let file = source.file();
+        let index = self.index(file.metadata()?.len(), CHUNK, || FileWindow {
+            file,
+            buf: Vec::new(),
+        })?;
 
-        if let Some(extras) = self.extras() {
-            let total = file.metadata()?.len();
-            let range_len = range_len(total, self.threads);
-            let found = found_in_for(
-                self.format,
-                total,
-                range_len,
-                CHUNK,
-                self.threads,
-                extras,
-                || FileWindow {
-                    file,
-                    buf: Vec::new(),
-                },
-            )?;
-
-            return Ok(Framed {
-                source,
-                index: Index::of_found(self.format, found),
-            });
-        }
-
-        let offsets = file_offsets_for(file, self.format, self.threads)?;
-
-        Ok(Framed {
-            source,
-            index: Index::new(self.format, offsets),
-        })
+        Ok(Framed { source, index })
     }
 
     /// Map the file and scan the map in place.
@@ -4187,41 +4161,41 @@ impl FramedBuilder {
         //         alive
         let source = unsafe { MmapSource::open(&self.path)? };
         let bytes = source.bytes();
+        let index = self.index(bytes.len() as u64, BLOCK, || SliceWindow(bytes))?;
 
-        if let Some(extras) = self.extras() {
-            let total = bytes.len() as u64;
-            let range_len = range_len(total, self.threads);
-            let found = found_in_for(
-                self.format,
-                total,
-                range_len,
-                BLOCK,
-                self.threads,
-                extras,
-                || SliceWindow(bytes),
-            )?;
-
-            return Ok(Framed {
-                source,
-                index: Index::of_found(self.format, found),
-            });
-        }
-
-        let offsets = bytes_offsets_for(bytes, self.format, self.threads)?;
-
-        Ok(Framed {
-            source,
-            index: Index::new(self.format, offsets),
-        })
+        Ok(Framed { source, index })
     }
 
-    /// What the scan records beside offsets, or `None` when nothing was
-    /// asked for and the plain scan does.
-    fn extras(&self) -> Option<Extras> {
-        (self.names || self.lengths).then_some(Extras {
+    /// Index the `total` bytes that `window` lends, reading `chunk` at a time
+    /// when the scan names or measures.
+    fn index<W: Window>(
+        &self,
+        total: u64,
+        chunk: usize,
+        window: impl Fn() -> W + Sync,
+    ) -> Result<Index> {
+        if !self.names && !self.lengths {
+            let offsets = offsets_for(self.format, total, self.threads, window)?;
+
+            return Ok(Index::new(self.format, offsets));
+        }
+
+        let extras = Extras {
             names: self.names,
             lengths: self.lengths,
-        })
+        };
+        let range_len = range_len(total, self.threads);
+        let found = found_in_for(
+            self.format,
+            total,
+            range_len,
+            chunk,
+            self.threads,
+            extras,
+            window,
+        )?;
+
+        Ok(Index::of_found(self.format, found))
     }
 }
 
