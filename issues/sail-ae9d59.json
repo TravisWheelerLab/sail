@@ -3,7 +3,7 @@
   "title": "The default `Source::read_at` panics when `range` returns too few bytes",
   "body": "`Source` has a default `read_at(start, buf)` that calls `self.range(start, buf.len())` and copies the result into `buf` with `copy_from_slice`. `copy_from_slice` panics when the two lengths differ. `Source` is a public trait and is not sealed, so a `Source` outside `libsail` whose `range` returns fewer bytes than asked makes `read_at` panic. `FileSource`, `MmapSource` and `MemSource` all override or satisfy this, so no source inside `libsail` triggers it.\n\n## Proposal\n\nThe default body compares the lengths and returns an `io::Error` of kind `UnexpectedEof` when `range` returns too few bytes. A test implements `Source` with a `range` that returns short and checks the error.\n\n## Cost\n\nNo public signature changes. A call that used to panic returns an error.",
   "type": "bug",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 1,
   "labels": [
     "libsail"
@@ -12,19 +12,22 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/86f5c1aa",
-  "lease_expires": "2026-12-03T22:41:59.259185913Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T22:24:40.160446634Z",
-  "updated_at": "2026-12-03T22:26:59.259185913Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T22:32:28.609461987Z",
+  "closed_at": "2026-12-03T22:32:28.609461987Z",
+  "close_reason": "Landed in a490794. The default `read_at` returns `UnexpectedEof` when `range` returns too few bytes. A `range` that returns too many still panics in `copy_from_slice`, which this issue did not cover.",
+  "resolution": "done",
   "notes": [],
   "stamps": {
     "created": {
       "commit": "e4f4206",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "e7297c3",
+      "branch": "dev"
+    }
   }
 }
