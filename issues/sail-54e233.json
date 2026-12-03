@@ -1,0 +1,30 @@
+{
+  "id": "sail-54e233",
+  "title": "Every benchmark implementation is one function",
+  "body": "CLAUDE.md now requires each implementation that a benchmark runs to be one function, bespoke references included (134c526). The binaries in `benchmarks/bin/` predate the rule. `read` is the worst case. In `read/main.rs`, `framed`, `framed-read` and `framed-load` go through shared `builder`, `join` and `zeroed` helpers. `read/bespoke.rs` splits the bespoke reader into about ten functions.\n\n## Proposal\n\n- Rewrite every implementation in `benchmarks/bin/` as one function that calls only `libsail`, the standard library and outside crates. Closures inside it are allowed.\n- The harness keeps its helpers: `main`, argument parsing, comparison subcommands such as `read check`, and fixture generators such as `synth`.\n- Each binary's comparison subcommand passes before and after the rewrite.\n- Run the board for every benchmark whose implementation changed, and report the numbers without chasing them.\n\n## Out of scope\n\nThis starts after the next `libsail` release is cut. Jack wants the release out first.",
+  "type": "chore",
+  "status": "open",
+  "priority": 2,
+  "labels": [
+    "libsail"
+  ],
+  "parent": null,
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T22:32:17.988646837Z",
+  "updated_at": "2026-12-03T22:32:17.988646837Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "e7297c3",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
