@@ -3,7 +3,7 @@
   "title": "Fold the repeated code in the threaded scans",
   "body": "Three places in `libsail` hold the same code twice or more, all added with the threaded work under sail-1fcd2c.\n\n- `FramedBuilder::open` and `FramedBuilder::map` in `index.rs` differ only in the source they make and the window they scan through.\n- `open_threaded` on `Fasta`, `Stockholm` and `Hmm` is the same five lines with a different parser.\n- `index.rs` has two ways to scan a range for delimiters. `scan_file_range` and `scan_bytes_range` serve plain framing and counting. `scan_part` serves a scan that also names and measures, and it reads through a `Window`, which covers both a file and a slice.\n\n## Proposal\n\nFold each pair into one. The plain framing loop stays as fast as it is, which the `index` and `threaded-framing` benchmarks check before and after. No public name changes.\n\n## Open\n\n- Whether plain framing can run through `scan_part` with nothing asked for, or whether its own loop is measurably faster.",
   "type": "chore",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 3,
   "labels": [
     "libsail"
@@ -12,13 +12,13 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/86f5c1aa",
-  "lease_expires": "2026-12-03T09:21:56.095677989Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T08:16:39.615217954Z",
-  "updated_at": "2026-12-03T09:10:57.810057789Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T09:11:00.457139754Z",
+  "closed_at": "2026-12-03T09:11:00.457139754Z",
+  "close_reason": "Landed in 2202668 on dev. The builder's open and map share one method, and plain threaded framing of a file or a map runs through one function. Plain framing keeps its own loop because the same work through scan_part was slower. The last note holds the before and after numbers and why open_threaded on the collections stays as it was.",
+  "resolution": "done",
   "notes": [
     {
       "id": "5ceb8003",
@@ -34,6 +34,9 @@
       "commit": "e9471a9",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "2202668",
+      "branch": "dev"
+    }
   }
 }
