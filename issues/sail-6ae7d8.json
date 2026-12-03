@@ -17,7 +17,7 @@
   "lease_expires": "2026-12-03T00:35:46.741219769Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.899602289Z",
-  "updated_at": "2026-12-03T00:20:46.741219769Z",
+  "updated_at": "2026-12-03T00:20:46.751003921Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -27,6 +27,14 @@
       "at": "2026-12-03T00:04:36.646816192Z",
       "author": "Jack Roddy/a50dbc87",
       "text": "Measured at 21feb92 on an AMD Ryzen 7 9800X3D 8-Core Processor, 4 threads, warm cache, with the `concat` benchmark on 1 GiB of 2.66 M short records. `Fasta::open_threaded` took 197 ms, against 209 ms for the whole reference run. Dropping the collection afterwards took 283 ms on one thread, because each record owns three `Vec<u8>`. Owned records cost more to free than to build here. On 1 thread `open_threaded` took 532 ms and on 2 threads 329 ms.",
+      "commit": "21feb92",
+      "branch": "dev"
+    },
+    {
+      "id": "844655ca",
+      "at": "2026-12-03T00:20:46.751003161Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Thread scaling at 21feb92 on an AMD Ryzen 7 9800X3D, warm cache, minimum of 5 runs, 1 GiB files. Times are in ms at 1, 2, 4 and 8 threads.\n\n| run | file | 1 | 2 | 4 | 8 |\n|---|---|---|---|---|---|\n| `Framed::open_threaded` | short records | 84 | 49 | 32 | 27 |\n| `Framed::map_threaded` | short records | 68 | 41 | 33 | 30 |\n| `Framed::open_threaded` | long records | 50 | 28 | 21 | 20 |\n| `concat reference` | short records | 619 | 343 | 211 | 158 |\n| `concat framed-threaded` | short records | 675 | 397 | 283 | 248 |\n| `concat reference` | long records | 389 | 209 | 123 | 93 |\n| `concat framed-threaded` | long records | 204 | 127 | 113 | 113 |\n\nFraming stops gaining near 20 ms, which is about 50 GB/s over 1 GiB. We think that is the memory bandwidth of this machine and not a serial step, but nobody has checked it with a profiler. On long records the `framed-threaded` caller does half the work of the reference on 1 thread and then stops gaining at 4 threads. It reads the file from memory three times, to frame, to count and to copy. The reference reads it twice. A design for lent storage should parse in the same pass that frames, while each chunk is in the CPU cache.",
       "commit": "21feb92",
       "branch": "dev"
     }
