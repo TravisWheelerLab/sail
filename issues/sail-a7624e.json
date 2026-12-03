@@ -1,0 +1,30 @@
+{
+  "id": "sail-a7624e",
+  "title": "Threaded parsing can panic when the OS refuses a thread",
+  "body": "`Fasta::open_threaded`, `Stockholm::open_threaded` and `Hmm::open_threaded` call the private `parse::file_threaded(path, format, threads)`. It runs `threads::run(threads, threads, job)`, so it asks for one job per thread whatever the size of the file. `threads::run` starts its workers with `std::thread::Scope::spawn`, which panics when the OS refuses a thread. `Fasta::open_threaded(path, 100_000)` on a file of three records therefore tries to start 100,000 threads, and it can panic out of a public function.\n\nThe framing paths do not have this problem. `range_len` caps their job count at the file's size divided by 1 MiB.\n\n## Proposal\n\n- `parse::file_threaded` runs no more jobs than there are records: `threads.min(offsets.len())`.\n- `threads::run` starts each worker with `std::thread::Builder::spawn_scoped`, which returns an `io::Result`. A refused thread becomes an `Error::Io` from the call, and the workers already started finish their jobs before it returns.\n- One test asks `Fasta::open_threaded` for far more threads than records and checks it returns what `Fasta::open` returns.\n\n## Cost\n\nNo public signature changes. A call that used to panic returns an error.",
+  "type": "bug",
+  "status": "open",
+  "priority": 1,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T22:24:40.123291735Z",
+  "updated_at": "2026-12-03T22:24:40.123291735Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "e4f4206",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
