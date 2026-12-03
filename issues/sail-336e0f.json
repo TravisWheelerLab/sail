@@ -3,7 +3,7 @@
   "title": "`Index::write` and `Piece` lack docs a caller needs",
   "body": "Two public items added since `libsail-v0.4.4` lack the docs a caller needs.\n\n- `Index::write` saves offsets and names, and it drops the lengths a `Framed` builder recorded. Its doc does not say so, and only the changelog does. An index written and read back answers `has_lengths() == false`.\n- The `bytes` fields of `Piece::Whole` and `Piece::Part` have no doc comments.\n\n## Proposal\n\nOne sentence on `Index::write` that it does not save lengths. A noun phrase on each `bytes` field. The `.saidx` format gaining lengths is sail-7519d9 and is out of scope here.",
   "type": "chore",
-  "status": "open",
+  "status": "in_progress",
   "priority": 1,
   "labels": [
     "libsail"
@@ -11,11 +11,11 @@
   "parent": "sail-1fcd2c",
   "blocked_by": [],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/86f5c1aa",
+  "lease_expires": "2026-12-03T22:41:59.267976068Z",
   "defer_until": null,
   "created_at": "2026-12-03T22:24:40.169686207Z",
-  "updated_at": "2026-12-03T22:24:40.169686207Z",
+  "updated_at": "2026-12-03T22:26:59.267976068Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
