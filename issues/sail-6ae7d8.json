@@ -17,7 +17,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.899602289Z",
-  "updated_at": "2026-12-03T02:27:42.265743895Z",
+  "updated_at": "2026-12-03T08:16:39.605114548Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -44,6 +44,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "A correction to the two measurement notes above. Most of the gap they report came from the caller code in the benchmark and not from `libsail`. The benchmark is now `read-against-bespoke`, and its candidate is a caller written on `Framed::map_threaded`. That caller takes each length and name in one pass and copies in groups of records. On an AMD Ryzen 7 9800X3D with a warm cache it takes 178 ms against 213 ms for the bespoke reader on short records at 4 threads, and 108 ms against 118 ms on long records. At 8 threads it takes 162 ms against 159 ms on short records and 110 ms against 91 ms on long ones. The candidate reads the file from memory once more than the bespoke reader does, because it frames and counts in separate passes. Each pass over 1 GiB takes about 20 ms at 8 threads and does not get faster with more threads.",
       "commit": "2f3492f",
+      "branch": "dev"
+    },
+    {
+      "id": "58c2e33f",
+      "at": "2026-12-03T08:16:39.605113758Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "`Framed::block_reader` landed in b7cca25 and answers the reading half of this. A caller reads a plain file a block at a time through a buffer the reader owns, at the speed of a mapped file and half its peak memory. `Source` gained `slice` and `read_at` for it, and not the `range_in` sketched above, which Jack found unclear. What is still open here is the parsing half: `FastaParser::parse` and the other parsers still return records that own their buffers.",
+      "commit": "e9471a9",
       "branch": "dev"
     }
   ],
