@@ -17,7 +17,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:07:12.895999152Z",
-  "updated_at": "2026-12-03T08:16:39.594953563Z",
+  "updated_at": "2026-12-03T09:22:25.934977745Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -36,6 +36,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "Two things changed at e9471a9. The scan that names and measures gives each record to one thread, for every format. A FASTA-only scan that added up a long record's parts across threads was built and then removed, and it gained about 5 ms of 90 on 32 records of 32 MiB at 8 threads. Nobody has measured a file with one record far longer than the rest, which is where sharing would matter. `Framed::block_reader` hands a long record out in parts of one block, so a caller can already copy a long record without holding it whole.",
       "commit": "e9471a9",
+      "branch": "dev"
+    },
+    {
+      "id": "1ccb2a74",
+      "at": "2026-12-03T09:22:25.934977065Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "Measured at e4f4206 on an AMD Ryzen 7 9800X3D, pinned to 4 cores. A probe timed each call with `Instant` inside one process. A warm figure is the median of 5 runs after one untimed run. A cold figure is a single run at 4 threads, taken after the `evict` binary from `benchmarks/` dropped the file from the page cache.\n\nEach input holds about 1 GiB of protein FASTA in 60-column lines.\n\n- A holds one record of 528,069,720 residues first, 512 MiB with its line breaks. 1,330,926 short records follow it.\n- B holds the same records with the long one last.\n- The control is `benchmarks/runs/bench.fa`, which holds 2,660,597 short records and no long one.\n\nThe short records in A and B take their lengths from the log-normal and the seed in `benchmarks/bin/synth.rs`.\n\nThe three implementations:\n\n- plain framing, `Framed::builder(path, Format::Fasta).threads(n).open()`\n- framing with lengths and names, `Framed::builder(path, Format::Fasta).threads(n).lengths().names().open()`\n- `Fasta::open_threaded(path, n)`\n\nTimes in milliseconds:\n\n| input | implementation | 1 thread | 2 threads | 4 threads | 4 threads, cold |\n|---|---|---|---|---|---|\n| A | plain framing | 62.3 | 40.9 | 26.3 | 85.6 |\n| A | lengths and names | 156.5 | 110.1 | 62.5 | 129.2 |\n| A | `Fasta::open_threaded` | 540.7 | 477.0 | 339.4 | 408.3 |\n| B | plain framing | 60.7 | 43.1 | 25.2 | 94.8 |\n| B | lengths and names | 156.4 | 113.9 | 61.9 | 125.9 |\n| B | `Fasta::open_threaded` | 552.9 | 434.8 | 336.5 | 406.6 |\n| control | plain framing | 80.0 | 47.0 | 27.9 | 145.9 |\n| control | lengths and names | 218.4 | 119.6 | 68.6 | 156.1 |\n| control | `Fasta::open_threaded` | 799.6 | 603.6 | 464.5 | 607.2 |\n\nAt 4 threads warm, framing with lengths and names takes 2.4 to 2.5 times as long as plain framing on A, on B and on the control alike. `Fasta::open_threaded` at 4 threads warm takes 13 times as long as plain framing on A and B, and 17 times as long on the control.",
+      "commit": "e4f4206",
       "branch": "dev"
     }
   ],
