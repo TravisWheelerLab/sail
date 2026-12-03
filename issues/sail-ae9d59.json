@@ -1,0 +1,30 @@
+{
+  "id": "sail-ae9d59",
+  "title": "The default `Source::read_at` panics when `range` returns too few bytes",
+  "body": "`Source` has a default `read_at(start, buf)` that calls `self.range(start, buf.len())` and copies the result into `buf` with `copy_from_slice`. `copy_from_slice` panics when the two lengths differ. `Source` is a public trait and is not sealed, so a `Source` outside `libsail` whose `range` returns fewer bytes than asked makes `read_at` panic. `FileSource`, `MmapSource` and `MemSource` all override or satisfy this, so no source inside `libsail` triggers it.\n\n## Proposal\n\nThe default body compares the lengths and returns an `io::Error` of kind `UnexpectedEof` when `range` returns too few bytes. A test implements `Source` with a `range` that returns short and checks the error.\n\n## Cost\n\nNo public signature changes. A call that used to panic returns an error.",
+  "type": "bug",
+  "status": "open",
+  "priority": 1,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T22:24:40.160446634Z",
+  "updated_at": "2026-12-03T22:24:40.160446634Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "e4f4206",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
