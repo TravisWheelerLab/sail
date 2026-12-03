@@ -3,7 +3,7 @@
   "title": "A Framed builder that records names skips the record limit of a name lookup",
   "body": "`Index::build_named` and `Index::name_with` call `Index::nameable`, which refuses an index of more than `u32::MAX` records. The name layer stores record numbers as `u32` (`order_by_name` in `index.rs`). `FramedBuilder::names` takes another route. `FramedBuilder::open`, `map` and `load` build the index with `Index::of_found`, which never runs that check. A named build of a file with more than 4,294,967,295 records would succeed, and `Index::position` would return wrong record numbers. The serial path refuses the same file.\n\n## Proposal\n\nWhen the builder records names, it runs `Index::nameable` on the index before it returns. A file past the limit gives the same error as `Index::build_named`.\n\nThe test needs no file of 4 G records. It checks the error on a small index whose limit is lowered, or it calls the check on a count directly. The implementation picks whichever fits the code.\n\n## Cost\n\nNo public signature changes.",
   "type": "bug",
-  "status": "open",
+  "status": "in_progress",
   "priority": 1,
   "labels": [
     "libsail"
@@ -11,11 +11,11 @@
   "parent": "sail-1fcd2c",
   "blocked_by": [],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/86f5c1aa",
+  "lease_expires": "2026-12-03T22:41:59.232464581Z",
   "defer_until": null,
   "created_at": "2026-12-03T22:24:40.132755446Z",
-  "updated_at": "2026-12-03T22:24:40.132755446Z",
+  "updated_at": "2026-12-03T22:26:59.232464581Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
