@@ -13,7 +13,8 @@
 //! `bespoke`, `framed` and `framed-read` build the same thing: every record's
 //! residues in one buffer with [`DELIM`] between records and [`SENTINEL`] after
 //! the last, where each record starts in it, and each record's name. They take
-//! their thread count from `RAYON_NUM_THREADS`.
+//! their thread count from `RAYON_NUM_THREADS`. With `READ_HUGE_PAGES` set,
+//! they ask the kernel to back that buffer with huge pages.
 //!
 //! `needletail` and `open` each end with the name and the residues of each
 //! record in memory, in the library's own layout.
@@ -85,6 +86,31 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A zeroed buffer of `len` bytes, on huge pages when `READ_HUGE_PAGES` is
+/// set.
+fn zeroed(len: usize) -> Vec<u8> {
+    let buf = vec![0u8; len];
+    if std::env::var_os("READ_HUGE_PAGES").is_none() {
+        return buf;
+    }
+
+    // madvise takes a page-aligned start, and the
+    // allocator only promises the alignment of a u8
+    const PAGE: usize = 4096;
+    let start = (buf.as_ptr() as usize).next_multiple_of(PAGE);
+    let end = (buf.as_ptr() as usize + len) & !(PAGE - 1);
+    if end > start {
+        // SAFETY: the range lies inside the allocation, and
+        //         MADV_HUGEPAGE changes how its pages are
+        //         backed, not what they hold
+        let rc =
+            unsafe { libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_HUGEPAGE) };
+        assert_eq!(rc, 0, "madvise: {}", std::io::Error::last_os_error());
+    }
+
+    buf
 }
 
 fn bespoke(path: &Path) -> Result<SequenceFileData> {
@@ -170,7 +196,7 @@ fn join<S: Source + Sync>(framed: &Framed<S>) -> Result<SequenceFileData> {
     // records, not one for each record. the tasks then
     // write the delimiters, so no thread touches the whole
     // buffer alone
-    let mut seq = vec![0u8; total];
+    let mut seq = zeroed(total);
     let group = framed.len().div_ceil(threads * GROUPS_PER_THREAD).max(1);
     let mut parts = Vec::new();
     let mut rest = seq.as_mut_slice();

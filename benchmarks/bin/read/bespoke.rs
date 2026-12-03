@@ -327,7 +327,7 @@ pub(crate) fn read_fasta(
     // this; other allocators were not checked). The tasks below are then
     // the first to touch the pages, and the system places each page on
     // the memory node of the thread that touches it.
-    let mut seq = vec![0u8; text_len + 1];
+    let mut seq = crate::zeroed(text_len + 1);
     seq[text_len] = SENTINEL_CHARACTER;
     let mut outs = Vec::with_capacity(plans.len());
     let mut rest = &mut seq[..text_len];
