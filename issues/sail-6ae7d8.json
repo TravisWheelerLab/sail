@@ -17,11 +17,20 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.899602289Z",
-  "updated_at": "2026-12-02T23:10:26.899602289Z",
+  "updated_at": "2026-12-03T00:04:36.646816942Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "3cb10ffa",
+      "at": "2026-12-03T00:04:36.646816192Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Measured at 21feb92 on an AMD Ryzen 7 9800X3D 8-Core Processor, 4 threads, warm cache, with the `concat` benchmark on 1 GiB of 2.66 M short records. `Fasta::open_threaded` took 197 ms, against 209 ms for the whole reference run. Dropping the collection afterwards took 283 ms on one thread, because each record owns three `Vec<u8>`. Owned records cost more to free than to build here. On 1 thread `open_threaded` took 532 ms and on 2 threads 329 ms.",
+      "commit": "21feb92",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
