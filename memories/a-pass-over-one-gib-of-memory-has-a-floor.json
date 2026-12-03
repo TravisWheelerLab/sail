@@ -1,0 +1,10 @@
+{
+  "slug": "a-pass-over-one-gib-of-memory-has-a-floor",
+  "text": "On an AMD Ryzen 7 9800X3D, reading 1 GiB that is already in memory took about 19 ms at every thread count from 2 to 8. That held for positioned reads with no work and for memchr over a mapped file. Threaded framing sits on that floor from 4 threads, so a threaded benchmark there is decided by how many times the file is read, not by thread count. Measured with temporary probes at 21feb92. The threaded-framing entry in benchmarks/src/api.rs runs the nearest thing.",
+  "created_at": "2026-12-03T08:20:26.47212153Z",
+  "updated_at": "2026-12-03T08:20:26.47212153Z",
+  "stamp": {
+    "commit": "e9471a9",
+    "branch": "dev"
+  }
+}
