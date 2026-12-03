@@ -15,7 +15,7 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T04:57:51.760370655Z",
-  "updated_at": "2026-12-03T05:25:50.54817445Z",
+  "updated_at": "2026-12-03T08:20:26.481773238Z",
   "closed_at": "2026-12-03T05:25:50.54817445Z",
   "close_reason": "Landed on dev in 4a04e57. The serial join and reads from a plain file remain open, and the notes have their numbers.",
   "resolution": "done",
@@ -34,6 +34,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "After the name table became lazy, the candidate took 0.94 times the bespoke reader on short records and 0.78 times on long ones at 4 threads, and 1.05 times and 0.97 times at 8 threads. The first open question is settled that way: `Index::position` and `Index::write` sort the names when they first need the order. The other two are still open, the serial join at 21 ms on short records and reads from a plain file.",
       "commit": "4a04e57",
+      "branch": "dev"
+    },
+    {
+      "id": "9b151883",
+      "at": "2026-12-03T08:20:26.481772658Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "A correction to the body above. It says only FASTA has a length and that `lengths` is an error for Stockholm and p7hmm. That was wrong, and Jack never agreed to it. sail-877b4a replaced the FASTA-only scan with one that is generic over formats, and `lengths` now works for all three.",
+      "commit": "e9471a9",
       "branch": "dev"
     }
   ],
