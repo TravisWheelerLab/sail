@@ -353,6 +353,38 @@ fn benches() -> Vec<Bench> {
             ],
         },
         Bench {
+            name: "load-against-open",
+            bin: "read",
+            check: true,
+            same_work: "Each implementation puts the residues of all the records in one \
+                        buffer. Each implementation also keeps the start and the name of each \
+                        record.",
+            reference: Row {
+                name: "FramedBuilder::open",
+                sub: "framed-read",
+                threads: Threads::Many,
+            },
+            candidate: Row {
+                name: "FramedBuilder::load",
+                sub: "framed-load",
+                threads: Threads::Many,
+            },
+            against: Against::Libsail,
+            mechanism: "FramedBuilder::load reads the whole file into memory during the scan. \
+                        The block reader then takes each record from that memory without a \
+                        read of the file.",
+            cases: &[
+                Case {
+                    input: Input::Short,
+                    limit: None,
+                },
+                Case {
+                    input: Input::Long,
+                    limit: None,
+                },
+            ],
+        },
+        Bench {
             name: "read-against-needletail",
             bin: "read",
             check: false,

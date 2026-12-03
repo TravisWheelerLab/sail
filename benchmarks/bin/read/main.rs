@@ -5,12 +5,15 @@
 //! read framed     <path>   the same job, written on libsail over a mapped file
 //! read framed-read <path>  the same job, written on libsail over positioned
 //!                          reads of a block at a time
-//! read check      <path>   run both of those, failing unless they agree
+//! read framed-load <path>  the same job, written on libsail over the whole
+//!                          file read into memory
+//! read check      <path>   run all three of those, failing unless they agree
+//!                          with bespoke
 //! read needletail <path>   needletail, keeping every record
 //! read open       <path>   Fasta::open
 //! ```
 //!
-//! `bespoke`, `framed` and `framed-read` build the same thing: every record's
+//! `bespoke`, `framed`, `framed-read` and `framed-load` build the same thing: every record's
 //! residues in one buffer with [`DELIM`] between records and [`SENTINEL`] after
 //! the last, where each record starts in it, and each record's name. They take
 //! their thread count from `RAYON_NUM_THREADS`. With `READ_HUGE_PAGES` set,
@@ -55,7 +58,9 @@ struct SequenceFileData {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [sub, path] = args.as_slice() else {
-        eprintln!("usage: read <bespoke|framed|framed-read|check|needletail|open> <path>");
+        eprintln!(
+            "usage: read <bespoke|framed|framed-read|framed-load|check|needletail|open> <path>"
+        );
         return ExitCode::FAILURE;
     };
 
@@ -65,6 +70,7 @@ fn main() -> ExitCode {
         "bespoke" => bespoke(path).map(|d| d.start_positions.len()),
         "framed" => framed(path).map(|d| d.start_positions.len()),
         "framed-read" => framed_read(path).map(|d| d.start_positions.len()),
+        "framed-load" => framed_load(path).map(|d| d.start_positions.len()),
         "check" => check(path),
         "needletail" => needletail(path),
         "open" => open(path),
@@ -128,6 +134,7 @@ fn check(path: &Path) -> Result<usize> {
     for (name, build) in [
         ("framed", framed as fn(&Path) -> Result<SequenceFileData>),
         ("framed-read", framed_read),
+        ("framed-load", framed_load),
     ] {
         let got = build(path)?;
         let part = if got.seq != want.seq {
@@ -158,6 +165,11 @@ fn framed(path: &Path) -> Result<SequenceFileData> {
 /// Build what [`bespoke`] builds without mapping the file.
 fn framed_read(path: &Path) -> Result<SequenceFileData> {
     join(&builder(path).open()?)
+}
+
+/// Build what [`bespoke`] builds over the whole file read into memory.
+fn framed_load(path: &Path) -> Result<SequenceFileData> {
+    join(&builder(path).load()?)
 }
 
 /// A builder that finds, names and measures the records of `path` in one
