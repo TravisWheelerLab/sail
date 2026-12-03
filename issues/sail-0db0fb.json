@@ -3,7 +3,7 @@
   "title": "`Framed` hands out a reader that reads records a block at a time",
   "body": "`Framed::record(n)` returns one record's bytes. Over a mapped file it returns a slice of the map. Over a plain file it makes one read call and one allocation for each record. A caller that copied every record of 2.66 M short ones that way took 458 ms at 8 threads, against 162 ms over a mapped file.\n\nA caller can avoid that today by opening the file itself and reading 1 MiB at a time, each read covering as many whole records as fit. The `framed-read` subcommand of the `read` benchmark binary does this in about 30 lines. It took 166 ms on the same file, and its peak memory was half that of the mapped caller. Those 30 lines follow from the index's offsets and a block size, and nothing in them belongs to one caller.\n\n## Proposal\n\n```rust\nimpl<S: Source> Framed<S> {\n    /// A reader over `records`, which reads the file a block at a time.\n    pub fn pieces(&self, records: Range<usize>) -> Pieces<'_, S>;\n}\n\nimpl<S: Source> Pieces<'_, S> {\n    /// Read `bytes` of the file at a time. Without this, 1 MiB.\n    pub fn block(self, bytes: usize) -> Self;\n\n    /// The next piece, or `None` past the last record.\n    pub fn next_piece(&mut self) -> Result<Option<Piece<'_>>>;\n}\n\npub enum Piece<'a> {\n    Whole { record: usize, bytes: &'a [u8] },\n    Part { record: usize, at: usize, last: bool, bytes: &'a [u8] },\n}\n\nimpl<'a> Piece<'a> {\n    pub fn record(&self) -> usize;\n    pub fn bytes(&self) -> &'a [u8];\n}\n```\n\n- One thread uses one reader. A caller splits its records into ranges and makes a reader for each.\n- A record no longer than the block is `Whole`. One read brings in that record and as many of the records after it as fit.\n- A longer record over a plain file comes as `Part`s, each one block long except perhaps the last. `at` is how many of the record's bytes came in earlier parts, and `last` marks the final part.\n- Over a mapped file every record is `Whole`, whatever its length.\n- A piece borrows from the reader until the next call, so one buffer serves the whole range.\n- The reader makes no promise of a whole long record as one slice. `Framed::record` still gives that, with an allocation.\n\n`Source` gains two methods with default bodies, so no implementor breaks. One returns a slice when the source holds its bytes in memory. The other reads into a buffer the caller passes.\n\nThe tests join the pieces of every record and hold them equal to `Framed::record`, for every fixture and several block sizes.\n\n## Rejected\n\n- A method that returns a slice and also takes a buffer the caller lends. A caller could not tell from the signature where the bytes are.\n- A closure called for each record, with the buffer in a pool inside `Framed` or in a thread-local. Jack rejected both.\n- A promise of a whole record of any length. The buffer would grow to the longest record, and a long record would be read whole before the caller saw a byte.\n\n## Cost\n\nTwo public types and five methods are added to `libsail`, and two provided methods on `Source`.",
   "type": "feature",
-  "status": "in_progress",
+  "status": "open",
   "priority": 1,
   "labels": [
     "libsail"
@@ -11,11 +11,11 @@
   "parent": "sail-1fcd2c",
   "blocked_by": [],
   "related": [],
-  "assignee": "Jack Roddy/a50dbc87",
-  "lease_expires": "2026-12-03T07:36:35.725487671Z",
+  "assignee": null,
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T07:21:35.716146586Z",
-  "updated_at": "2026-12-03T07:21:35.725487671Z",
+  "updated_at": "2026-12-03T07:22:05.83177132Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
