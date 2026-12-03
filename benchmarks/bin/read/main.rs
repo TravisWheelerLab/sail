@@ -2,7 +2,10 @@
 //!
 //! ```text
 //! read bespoke    <path>   a parallel reader written for this one job
-//! read framed     <path>   the same job, written on a Framed builder
+//! read framed     <path>   the same job, written on a Framed builder over a
+//!                          mapped file
+//! read framed-read <path>  the same job, with the builder and the caller both
+//!                          reading the file in blocks
 //! read check      <path>   run both of those, failing unless they agree
 //! read needletail <path>   needletail, keeping every record
 //! read open       <path>   Fasta::open
@@ -16,7 +19,9 @@
 //! `needletail` and `open` each end with the name and the residues of each
 //! record in memory, in the library's own layout.
 
+use std::fs::File;
 use std::io::Write;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -35,6 +40,9 @@ const SENTINEL: u8 = b'$';
 /// thread with short records can take work from one with long ones.
 const GROUPS_PER_THREAD: usize = 16;
 
+/// Bytes of the file that [`framed_read`] reads at a time.
+const BLOCK: usize = 1 << 20;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// What the bespoke reader builds: every record's residues in one buffer with
@@ -50,7 +58,7 @@ struct SequenceFileData {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [sub, path] = args.as_slice() else {
-        eprintln!("usage: read <bespoke|framed|check|needletail|open> <path>");
+        eprintln!("usage: read <bespoke|framed|framed-read|check|needletail|open> <path>");
         return ExitCode::FAILURE;
     };
 
@@ -59,6 +67,7 @@ fn main() -> ExitCode {
     let records = match sub.as_str() {
         "bespoke" => bespoke(path).map(|d| d.start_positions.len()),
         "framed" => framed(path).map(|d| d.start_positions.len()),
+        "framed-read" => framed_read(path).map(|d| d.start_positions.len()),
         "check" => check(path),
         "needletail" => needletail(path),
         "open" => open(path),
@@ -87,22 +96,32 @@ fn bespoke(path: &Path) -> Result<SequenceFileData> {
         .ok_or_else(|| "the bespoke reader declined the file".into())
 }
 
-/// Run both builders, and fail unless they built the same thing.
+/// Run every builder, and fail unless each built what the bespoke reader
+/// built.
 fn check(path: &Path) -> Result<usize> {
     let want = bespoke(path)?;
-    let got = framed(path)?;
 
-    let part = if got.seq != want.seq {
-        "text"
-    } else if got.start_positions != want.start_positions {
-        "record starts"
-    } else if got.sequence_names != want.sequence_names {
-        "names"
-    } else {
-        return Ok(want.start_positions.len());
-    };
+    // one result at a time beside the reference's, since
+    // each holds the whole text
+    for (name, build) in [
+        ("framed", framed as fn(&Path) -> Result<SequenceFileData>),
+        ("framed-read", framed_read),
+    ] {
+        let got = build(path)?;
+        let part = if got.seq != want.seq {
+            "text"
+        } else if got.start_positions != want.start_positions {
+            "record starts"
+        } else if got.sequence_names != want.sequence_names {
+            "names"
+        } else {
+            continue;
+        };
 
-    Err(format!("framed and bespoke differ in their {part}").into())
+        return Err(format!("{name} and bespoke differ in their {part}").into());
+    }
+
+    Ok(want.start_positions.len())
 }
 
 /// Build what [`bespoke`] builds, with libsail finding, measuring and naming
@@ -184,6 +203,116 @@ fn framed(path: &Path) -> Result<SequenceFileData> {
     })
 }
 
+/// Build what [`bespoke`] builds without mapping the file. libsail finds,
+/// measures and names the records, and this reads the file again in blocks to
+/// copy the residues.
+fn framed_read(path: &Path) -> Result<SequenceFileData> {
+    let threads = rayon::current_num_threads();
+
+    let framed = Framed::builder(path, Format::Fasta)
+        .threads(threads)
+        .names()
+        .lengths()
+        .open()?;
+    let index = framed.index();
+    let offsets = index.offsets().expect("a built index is in memory");
+    let lens = index.lengths().expect("the builder was asked for lengths");
+
+    let sequence_names: Vec<String> = (0..framed.len())
+        .into_par_iter()
+        .map(|n| match index.name(n) {
+            Ok(Some(name)) if !name.is_empty() => String::from_utf8_lossy(&name).into_owned(),
+            // the bespoke reader's name for a record without one
+            _ => (n + 2).to_string(),
+        })
+        .collect();
+
+    let mut start_positions = Vec::with_capacity(lens.len());
+    let mut total = 0;
+    for len in lens {
+        start_positions.push(total);
+        total += *len as usize + 1;
+    }
+
+    // as in framed: one part of the buffer for each group of
+    // records
+    let mut seq = vec![0u8; total];
+    let group = framed.len().div_ceil(threads * GROUPS_PER_THREAD).max(1);
+    let mut parts = Vec::new();
+    let mut rest = seq.as_mut_slice();
+    for first in (0..framed.len()).step_by(group) {
+        let end = (first + group).min(framed.len());
+        let len = start_positions.get(end).copied().unwrap_or(total) - start_positions[first];
+        let (part, tail) = rest.split_at_mut(len);
+        parts.push((first..end, part));
+        rest = tail;
+    }
+
+    let file = File::open(path)?;
+    let last = framed.len().saturating_sub(1);
+    parts.into_par_iter().try_for_each_init(
+        || vec![0u8; BLOCK],
+        |buf, (records, part)| -> std::io::Result<()> {
+            let base = start_positions[records.start];
+            let final_record = offsets[records.end - 1];
+            let group_end = final_record.start + final_record.n_bytes as u64;
+
+            // the bytes of the file that buf holds
+            let mut held = 0..0u64;
+
+            for n in records {
+                let o = offsets[n];
+                let (start, end) = (o.start, o.start + o.n_bytes as u64);
+                let at = start_positions[n] - base;
+                let len = lens[n] as usize;
+                let out = &mut part[at..at + len];
+
+                if o.n_bytes <= BLOCK {
+                    // one read brings in this record and as
+                    // many of the ones after it as fit
+                    if end > held.end {
+                        let fill = (group_end - start).min(BLOCK as u64) as usize;
+                        file.read_exact_at(&mut buf[..fill], start)?;
+                        held = start..start + fill as u64;
+                    }
+
+                    let record = &buf[(start - held.start) as usize..][..o.n_bytes];
+                    copy_residues(residues(record), out);
+                } else {
+                    // a record longer than a block is read
+                    // and copied a block at a time
+                    let mut written = 0;
+                    let mut in_header = true;
+                    let mut from = start;
+                    while from < end {
+                        let fill = (end - from).min(BLOCK as u64) as usize;
+                        file.read_exact_at(&mut buf[..fill], from)?;
+
+                        let mut bytes = &buf[..fill];
+                        if in_header {
+                            bytes = residues(bytes);
+                            in_header = !buf[..fill].contains(&b'\n');
+                        }
+                        written += copy_residues(bytes, &mut out[written..]);
+                        from += fill as u64;
+                    }
+                    held = 0..0;
+                }
+
+                part[at + len] = if n == last { SENTINEL } else { DELIM };
+            }
+
+            Ok(())
+        },
+    )?;
+
+    Ok(SequenceFileData {
+        seq,
+        start_positions,
+        sequence_names,
+    })
+}
+
 /// Read every record with needletail, copying its residues into one buffer and
 /// keeping its header line.
 fn needletail(path: &Path) -> Result<usize> {
@@ -216,8 +345,9 @@ fn residues(record: &[u8]) -> &[u8] {
     }
 }
 
-/// Copy the residues of `bytes` to the front of `out`.
-fn copy_residues(bytes: &[u8], out: &mut [u8]) {
+/// Copy the residues of `bytes` to the front of `out`, and return how many
+/// there were.
+fn copy_residues(bytes: &[u8], out: &mut [u8]) -> usize {
     let mut at = 0;
     let mut from = 0;
     for end in memchr::memchr2_iter(b'\n', b'\r', bytes) {
@@ -228,4 +358,6 @@ fn copy_residues(bytes: &[u8], out: &mut [u8]) {
     }
     let run = &bytes[from..];
     out[at..at + run.len()].copy_from_slice(run);
+
+    at + run.len()
 }
