@@ -3956,6 +3956,159 @@ impl Framed<MmapSource> {
     }
 }
 
+/// Some of one record's bytes, lent by a [`BlockReader`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Piece<'a> {
+    /// A whole record.
+    Whole {
+        /// The record's number in the file.
+        record: usize,
+        bytes: &'a [u8],
+    },
+
+    /// Part of a record that is longer than one block.
+    Part {
+        /// The record's number in the file.
+        record: usize,
+
+        /// How many of the record's bytes came in earlier parts.
+        at: usize,
+
+        /// Whether this is the record's final part.
+        last: bool,
+        bytes: &'a [u8],
+    },
+}
+
+impl<'a> Piece<'a> {
+    /// The number of the record these bytes belong to.
+    pub fn record(&self) -> usize {
+        match *self {
+            Piece::Whole { record, .. } | Piece::Part { record, .. } => record,
+        }
+    }
+
+    /// The bytes, whether they are a whole record or part of one.
+    pub fn bytes(&self) -> &'a [u8] {
+        match *self {
+            Piece::Whole { bytes, .. } | Piece::Part { bytes, .. } => bytes,
+        }
+    }
+}
+
+/// A reader over a range of a [`Framed`]'s records, which reads the file a
+/// block at a time; from [`Framed::block_reader`]. One thread uses one reader.
+#[cfg(any(unix, windows))]
+pub struct BlockReader<'a, S: Source = FileSource> {
+    framed: &'a Framed<S>,
+
+    /// The records still to hand out.
+    records: Range<usize>,
+    block_size: usize,
+    buf: Vec<u8>,
+
+    /// The bytes of the file that `buf` holds.
+    held: Range<u64>,
+
+    /// Where the range's last record ends, once it has been looked up.
+    end: Option<u64>,
+
+    /// The long record being handed out in parts, and the offset in the
+    /// file of its next part.
+    long: Option<(usize, u64)>,
+}
+
+#[cfg(any(unix, windows))]
+impl<S: Source> BlockReader<'_, S> {
+    /// Read `bytes` of the file at a time. Without this, 1 MiB.
+    pub fn block_size(mut self, bytes: usize) -> Self {
+        self.block_size = bytes.max(1);
+
+        self
+    }
+
+    /// The next piece, or `None` past the last record. The piece borrows
+    /// from this reader until the next call.
+    pub fn next_piece(&mut self) -> Result<Option<Piece<'_>>> {
+        if self.long.is_none() {
+            let Some(n) = self.records.next() else {
+                return Ok(None);
+            };
+            let Some(o) = self.framed.index.offset(n)? else {
+                // the range ran past the last record
+                self.records = 0..0;
+
+                return Ok(None);
+            };
+
+            if let Some(bytes) = self.framed.source.slice(o.start, o.n_bytes) {
+                return Ok(Some(Piece::Whole { record: n, bytes }));
+            }
+
+            if o.n_bytes <= self.block_size {
+                let record_end = o.start + o.n_bytes as u64;
+                if o.start < self.held.start || record_end > self.held.end {
+                    // one read brings in this record and as
+                    // many of the ones after it as fit
+                    let fill = (self.end()? - o.start).min(self.block_size as u64) as usize;
+                    self.buf.resize(fill, 0);
+                    self.framed.source.read_at(o.start, &mut self.buf)?;
+                    self.held = o.start..o.start + fill as u64;
+                }
+
+                let at = (o.start - self.held.start) as usize;
+
+                return Ok(Some(Piece::Whole {
+                    record: n,
+                    bytes: &self.buf[at..at + o.n_bytes],
+                }));
+            }
+
+            self.long = Some((n, o.start));
+        }
+
+        let (n, from) = self.long.expect("a long record was just set");
+        let o = self
+            .framed
+            .index
+            .offset(n)?
+            .expect("the record was found a call ago");
+        let record_end = o.start + o.n_bytes as u64;
+
+        let fill = (record_end - from).min(self.block_size as u64) as usize;
+        self.buf.resize(fill, 0);
+        self.framed.source.read_at(from, &mut self.buf)?;
+        self.held = 0..0;
+
+        let last = from + fill as u64 == record_end;
+        self.long = (!last).then_some((n, from + fill as u64));
+
+        Ok(Some(Piece::Part {
+            record: n,
+            at: (from - o.start) as usize,
+            last,
+            bytes: &self.buf,
+        }))
+    }
+
+    /// Where the range's last record ends.
+    fn end(&mut self) -> Result<u64> {
+        if let Some(end) = self.end {
+            return Ok(end);
+        }
+
+        // a read never runs past this, so it never runs
+        // past the end of the file
+        let records = self.framed.index.len();
+        let last = self.records.end.min(records).saturating_sub(1);
+        let o = self.framed.index.offset(last)?.unwrap_or_default();
+        let end = o.start + o.n_bytes as u64;
+        self.end = Some(end);
+
+        Ok(end)
+    }
+}
+
 /// How a [`Framed`] is built, from [`Framed::builder`].
 #[cfg(any(unix, windows))]
 pub struct FramedBuilder {
@@ -4118,6 +4271,21 @@ impl<S: Source> Framed<S> {
     /// Whether no record was framed.
     pub fn is_empty(&self) -> bool {
         self.index.is_empty()
+    }
+
+    /// A reader over the records in `record_range`, which reads the file a
+    /// block at a time. A record no longer than the block comes whole, and a
+    /// longer one comes in parts.
+    pub fn block_reader(&self, record_range: Range<usize>) -> BlockReader<'_, S> {
+        BlockReader {
+            framed: self,
+            records: record_range,
+            block_size: CHUNK,
+            buf: Vec::new(),
+            held: 0..0,
+            end: None,
+            long: None,
+        }
     }
 
     /// Name every record, by a byte scan of the range the index frames rather
@@ -4643,6 +4811,104 @@ mod framed_tests {
         }
 
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Read `record_range` of `framed` in blocks of `block_size`, checking
+    /// the shape of every piece, and return each record's number, its joined
+    /// bytes and whether it came whole.
+    fn read_in_blocks<S: Source>(
+        framed: &Framed<S>,
+        record_range: Range<usize>,
+        block_size: usize,
+    ) -> Vec<(usize, Vec<u8>, bool)> {
+        let mut reader = framed.block_reader(record_range).block_size(block_size);
+        let mut read: Vec<(usize, Vec<u8>, bool)> = Vec::new();
+        let mut open = false;
+
+        while let Some(piece) = reader.next_piece().unwrap() {
+            match piece {
+                Piece::Whole { record, bytes } => {
+                    assert!(!open, "record {record} began inside another");
+                    read.push((record, bytes.to_vec(), true));
+                }
+                Piece::Part {
+                    record,
+                    at,
+                    last,
+                    bytes,
+                } => {
+                    if at == 0 {
+                        assert!(!open, "record {record} began inside another");
+                        read.push((record, Vec::new(), false));
+                    }
+
+                    let (held, joined, _) = read.last_mut().unwrap();
+                    assert_eq!(*held, record);
+                    assert_eq!(joined.len(), at, "record {record}");
+                    assert!(bytes.len() == block_size || last, "record {record}");
+                    assert!(!bytes.is_empty(), "record {record}");
+                    joined.extend_from_slice(bytes);
+                    open = !last;
+                }
+            }
+
+            assert_eq!(piece.record(), read.last().unwrap().0);
+            assert!(read.last().unwrap().1.ends_with(piece.bytes()));
+        }
+        assert!(!open, "the last record was left unfinished");
+
+        read
+    }
+
+    #[test]
+    fn a_block_reader_hands_out_each_record_whole_or_in_parts_that_join_to_it() {
+        for (path, format) in FIXTURES {
+            let framed = Framed::open(path, format).unwrap();
+            let len = framed.len();
+
+            for block_size in [1, 7, 64, 4096, 1 << 20] {
+                for range in [
+                    0..len,
+                    1..len.saturating_sub(1),
+                    0..0,
+                    2..len + 5,
+                    len..len + 5,
+                ] {
+                    let read = read_in_blocks(&framed, range.clone(), block_size);
+                    let numbers: Vec<usize> = read.iter().map(|(n, ..)| *n).collect();
+                    let expected: Vec<usize> = (range.start..range.end.min(len)).collect();
+
+                    assert_eq!(numbers, expected, "{path} {range:?} at {block_size}");
+                    for (n, bytes, whole) in read {
+                        let record = framed.record(n).unwrap().unwrap();
+
+                        assert_eq!(bytes, &record[..], "{path} record {n} at {block_size}");
+                        assert_eq!(
+                            whole,
+                            record.len() <= block_size,
+                            "{path} record {n} at {block_size}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn a_block_reader_over_a_mapped_file_hands_out_every_record_whole() {
+        for (path, format) in FIXTURES {
+            let framed = unsafe { Framed::map(path, format) }.unwrap();
+
+            for (n, bytes, whole) in read_in_blocks(&framed, 0..framed.len(), 1) {
+                assert!(whole, "{path} record {n}");
+                assert_eq!(
+                    bytes,
+                    &framed.record(n).unwrap().unwrap()[..],
+                    "{path} record {n}"
+                );
+            }
+        }
     }
 
     #[test]

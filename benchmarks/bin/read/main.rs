@@ -2,10 +2,9 @@
 //!
 //! ```text
 //! read bespoke    <path>   a parallel reader written for this one job
-//! read framed     <path>   the same job, written on a Framed builder over a
-//!                          mapped file
-//! read framed-read <path>  the same job, with the builder and the caller both
-//!                          reading the file in blocks
+//! read framed     <path>   the same job, written on libsail over a mapped file
+//! read framed-read <path>  the same job, written on libsail over positioned
+//!                          reads of a block at a time
 //! read check      <path>   run both of those, failing unless they agree
 //! read needletail <path>   needletail, keeping every record
 //! read open       <path>   Fasta::open
@@ -19,16 +18,15 @@
 //! `needletail` and `open` each end with the name and the residues of each
 //! record in memory, in the library's own layout.
 
-use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::process::ExitCode;
 
 use libsail::collection::Indexable;
 use libsail::format::Format;
-use libsail::index::Framed;
+use libsail::index::{Framed, FramedBuilder, Piece};
 use libsail::seq::fasta::Fasta;
+use libsail::source::Source;
 use rayon::prelude::*;
 
 mod bespoke;
@@ -39,9 +37,6 @@ const SENTINEL: u8 = b'$';
 /// Groups of records for each thread in the copy of [`framed`], so that a
 /// thread with short records can take work from one with long ones.
 const GROUPS_PER_THREAD: usize = 16;
-
-/// Bytes of the file that [`framed_read`] reads at a time.
-const BLOCK: usize = 1 << 20;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -124,33 +119,40 @@ fn check(path: &Path) -> Result<usize> {
     Ok(want.start_positions.len())
 }
 
-/// Build what [`bespoke`] builds, with libsail finding, measuring and naming
-/// the records in one pass.
+/// Build what [`bespoke`] builds over a mapped file.
+fn framed(path: &Path) -> Result<SequenceFileData> {
+    // SAFETY: nothing writes to the fixture while a
+    //         benchmark runs
+    let framed = unsafe { builder(path).map() }?;
+
+    join(&framed)
+}
+
+/// Build what [`bespoke`] builds without mapping the file.
+fn framed_read(path: &Path) -> Result<SequenceFileData> {
+    join(&builder(path).open()?)
+}
+
+/// A builder that finds, names and measures the records of `path` in one
+/// pass, on as many threads as rayon runs.
+fn builder(path: &Path) -> FramedBuilder {
+    Framed::builder(path, Format::Fasta)
+        .threads(rayon::current_num_threads())
+        .names()
+        .lengths()
+}
+
+/// Build what [`bespoke`] builds from records libsail has already found,
+/// named and measured.
 //
 // libsail's length leaves out every ASCII whitespace byte,
 // and copy_residues leaves out only line endings. the two
 // agree on a file with no other whitespace in its sequence,
 // which is every file the bespoke reader is run on here
-fn framed(path: &Path) -> Result<SequenceFileData> {
+fn join<S: Source + Sync>(framed: &Framed<S>) -> Result<SequenceFileData> {
     let threads = rayon::current_num_threads();
-
-    // SAFETY: nothing writes to the fixture while a
-    //         benchmark runs
-    let framed = unsafe {
-        Framed::builder(path, Format::Fasta)
-            .threads(threads)
-            .names()
-            .lengths()
-            .map()
-    }?;
     let index = framed.index();
     let lens = index.lengths().expect("the builder was asked for lengths");
-    let record = |n: usize| {
-        framed
-            .record(n)
-            .expect("a mapped record is a slice")
-            .expect("n is below len")
-    };
 
     let sequence_names: Vec<String> = (0..framed.len())
         .into_par_iter()
@@ -185,126 +187,49 @@ fn framed(path: &Path) -> Result<SequenceFileData> {
     }
 
     let last = framed.len().saturating_sub(1);
-    parts.into_par_iter().for_each(|(records, part)| {
+    parts.into_par_iter().try_for_each(|(records, part)| {
         let base = start_positions[records.start];
+        let end_of = |n: usize| if n == last { SENTINEL } else { DELIM };
 
-        for n in records {
-            let at = start_positions[n] - base;
-            let len = lens[n] as usize;
-            copy_residues(residues(&record(n)), &mut part[at..at + len]);
-            part[at + len] = if n == last { SENTINEL } else { DELIM };
-        }
-    });
+        let mut reader = framed.block_reader(records);
+        let mut written = 0;
+        let mut in_header = true;
 
-    Ok(SequenceFileData {
-        seq,
-        start_positions,
-        sequence_names,
-    })
-}
+        while let Some(piece) = reader.next_piece()? {
+            match piece {
+                Piece::Whole { record: n, bytes } => {
+                    let at = start_positions[n] - base;
+                    let len = lens[n] as usize;
 
-/// Build what [`bespoke`] builds without mapping the file. libsail finds,
-/// measures and names the records, and this reads the file again in blocks to
-/// copy the residues.
-fn framed_read(path: &Path) -> Result<SequenceFileData> {
-    let threads = rayon::current_num_threads();
-
-    let framed = Framed::builder(path, Format::Fasta)
-        .threads(threads)
-        .names()
-        .lengths()
-        .open()?;
-    let index = framed.index();
-    let offsets = index.offsets().expect("a built index is in memory");
-    let lens = index.lengths().expect("the builder was asked for lengths");
-
-    let sequence_names: Vec<String> = (0..framed.len())
-        .into_par_iter()
-        .map(|n| match index.name(n) {
-            Ok(Some(name)) if !name.is_empty() => String::from_utf8_lossy(&name).into_owned(),
-            // the bespoke reader's name for a record without one
-            _ => (n + 2).to_string(),
-        })
-        .collect();
-
-    let mut start_positions = Vec::with_capacity(lens.len());
-    let mut total = 0;
-    for len in lens {
-        start_positions.push(total);
-        total += *len as usize + 1;
-    }
-
-    // as in framed: one part of the buffer for each group of
-    // records
-    let mut seq = vec![0u8; total];
-    let group = framed.len().div_ceil(threads * GROUPS_PER_THREAD).max(1);
-    let mut parts = Vec::new();
-    let mut rest = seq.as_mut_slice();
-    for first in (0..framed.len()).step_by(group) {
-        let end = (first + group).min(framed.len());
-        let len = start_positions.get(end).copied().unwrap_or(total) - start_positions[first];
-        let (part, tail) = rest.split_at_mut(len);
-        parts.push((first..end, part));
-        rest = tail;
-    }
-
-    let file = File::open(path)?;
-    let last = framed.len().saturating_sub(1);
-    parts.into_par_iter().try_for_each_init(
-        || vec![0u8; BLOCK],
-        |buf, (records, part)| -> std::io::Result<()> {
-            let base = start_positions[records.start];
-            let final_record = offsets[records.end - 1];
-            let group_end = final_record.start + final_record.n_bytes as u64;
-
-            // the bytes of the file that buf holds
-            let mut held = 0..0u64;
-
-            for n in records {
-                let o = offsets[n];
-                let (start, end) = (o.start, o.start + o.n_bytes as u64);
-                let at = start_positions[n] - base;
-                let len = lens[n] as usize;
-                let out = &mut part[at..at + len];
-
-                if o.n_bytes <= BLOCK {
-                    // one read brings in this record and as
-                    // many of the ones after it as fit
-                    if end > held.end {
-                        let fill = (group_end - start).min(BLOCK as u64) as usize;
-                        file.read_exact_at(&mut buf[..fill], start)?;
-                        held = start..start + fill as u64;
-                    }
-
-                    let record = &buf[(start - held.start) as usize..][..o.n_bytes];
-                    copy_residues(residues(record), out);
-                } else {
-                    // a record longer than a block is read
-                    // and copied a block at a time
-                    let mut written = 0;
-                    let mut in_header = true;
-                    let mut from = start;
-                    while from < end {
-                        let fill = (end - from).min(BLOCK as u64) as usize;
-                        file.read_exact_at(&mut buf[..fill], from)?;
-
-                        let mut bytes = &buf[..fill];
-                        if in_header {
-                            bytes = residues(bytes);
-                            in_header = !buf[..fill].contains(&b'\n');
-                        }
-                        written += copy_residues(bytes, &mut out[written..]);
-                        from += fill as u64;
-                    }
-                    held = 0..0;
+                    copy_residues(residues(bytes), &mut part[at..at + len]);
+                    part[at + len] = end_of(n);
                 }
+                Piece::Part {
+                    record: n,
+                    at,
+                    last,
+                    bytes,
+                } => {
+                    // a new long record begins
+                    if at == 0 {
+                        written = 0;
+                        in_header = true;
+                    }
 
-                part[at + len] = if n == last { SENTINEL } else { DELIM };
+                    let slot = start_positions[n] - base;
+                    let body = if in_header { residues(bytes) } else { bytes };
+                    in_header &= !bytes.contains(&b'\n');
+                    written += copy_residues(body, &mut part[slot + written..]);
+
+                    if last {
+                        part[slot + written] = end_of(n);
+                    }
+                }
             }
+        }
 
-            Ok(())
-        },
-    )?;
+        Ok::<_, libsail::Error>(())
+    })?;
 
     Ok(SequenceFileData {
         seq,

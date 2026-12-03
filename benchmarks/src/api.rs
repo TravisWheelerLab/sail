@@ -298,7 +298,7 @@ fn benches() -> Vec<Bench> {
             },
             candidate: Row {
                 name: "bespoke on Framed",
-                sub: "framed",
+                sub: "framed-read",
                 threads: Threads::Many,
             },
             against: Against::Bespoke {
@@ -308,7 +308,39 @@ fn benches() -> Vec<Bench> {
             },
             mechanism: "libsail finds each record with a Framed builder. In the same pass \
                         libsail records the name and the sequence length of each record. Then \
-                        the candidate copies the residues into the buffer.",
+                        the candidate copies the residues from a block reader. The candidate \
+                        does not map the file.",
+            cases: &[
+                Case {
+                    input: Input::Short,
+                    limit: None,
+                },
+                Case {
+                    input: Input::Long,
+                    limit: None,
+                },
+            ],
+        },
+        Bench {
+            name: "block-reader-against-map",
+            bin: "read",
+            check: true,
+            same_work: "Each implementation puts the residues of all the records in one \
+                        buffer. Each implementation also keeps the start and the name of each \
+                        record.",
+            reference: Row {
+                name: "Framed, mapped",
+                sub: "framed",
+                threads: Threads::Many,
+            },
+            candidate: Row {
+                name: "Framed, block reader",
+                sub: "framed-read",
+                threads: Threads::Many,
+            },
+            against: Against::Libsail,
+            mechanism: "The candidate reads the file with positioned reads of 1 MiB. The \
+                        reference maps the file. The two run the same code on libsail.",
             cases: &[
                 Case {
                     input: Input::Short,

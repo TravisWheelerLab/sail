@@ -25,6 +25,12 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
   length. `open` reads the file and `map` maps it.
 - `Index::lengths`, `Index::length` and `Index::has_lengths` read the sequence
   lengths a builder recorded. `Index::write` does not save them.
+- `Framed::block_reader` returns a `BlockReader` over a range of records. It
+  reads a plain file a block at a time, 1 MiB unless `block_size` says
+  otherwise, and hands out each record as a `Piece`. A record no longer than a
+  block is `Piece::Whole`. A longer one comes as `Piece::Part`s. Over a mapped
+  file every record is whole and nothing is copied.
+- `Source::slice` and `Source::read_at`, each with a default body.
 
 ### Changed
 

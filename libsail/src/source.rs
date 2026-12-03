@@ -24,6 +24,21 @@ pub trait Source {
     // borrows and copies nothing, which is most of what it
     // is for. filling &mut [u8] would throw that away
     fn range(&self, start: u64, len: usize) -> io::Result<Cow<'_, [u8]>>;
+
+    /// The `len` bytes at `start` as a slice, for a source that holds its
+    /// bytes in memory. `None` for one that has to read them.
+    fn slice(&self, start: u64, len: usize) -> Option<&[u8]> {
+        let _ = (start, len);
+
+        None
+    }
+
+    /// Fill `buf` with the bytes at `start`.
+    fn read_at(&self, start: u64, buf: &mut [u8]) -> io::Result<()> {
+        buf.copy_from_slice(&self.range(start, buf.len())?);
+
+        Ok(())
+    }
 }
 
 // ---
@@ -53,6 +68,10 @@ impl Source for FileSource {
         crate::pread::read_exact_at(&self.file, &mut buf, start)?;
 
         Ok(Cow::Owned(buf))
+    }
+
+    fn read_at(&self, start: u64, buf: &mut [u8]) -> io::Result<()> {
+        crate::pread::read_exact_at(&self.file, buf, start)
     }
 }
 
@@ -118,6 +137,12 @@ impl Source for MmapSource {
             .get(start..end)
             .map(Cow::Borrowed)
             .ok_or_else(short)
+    }
+
+    fn slice(&self, start: u64, len: usize) -> Option<&[u8]> {
+        let start = usize::try_from(start).ok()?;
+
+        self.map.get(start..start.checked_add(len)?)
     }
 }
 
