@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T07:49:17.057359281Z",
   "defer_until": null,
   "created_at": "2026-12-03T07:21:35.716146586Z",
-  "updated_at": "2026-12-03T07:36:05.746196857Z",
+  "updated_at": "2026-12-03T07:36:05.761016967Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "e93d47f6",
+      "at": "2026-12-03T07:36:05.761016307Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Built on `dev` and not yet committed, with the names Jack chose: `Framed::block_reader`, `BlockReader` and `block_size`. `Source` gained `slice` and `read_at`. Both `read-against-bespoke` candidates now run one function that copies through a block reader, and the new `block-reader-against-map` benchmark compares them. Warm, as the minimum of 5 runs on an AMD Ryzen 7 9800X3D at 8 threads, the block reader took 161 ms against 161 ms mapped on 2.66 M short records, and 85 ms against 89 ms on 32 long ones. Its peak memory was 1,260 MiB against 2,276 MiB. Against the bespoke reader it took 1.00 times on short records and 0.95 times on long ones.",
+      "commit": "47c8f46",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "47c8f46",
