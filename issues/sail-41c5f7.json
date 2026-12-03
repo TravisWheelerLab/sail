@@ -1,0 +1,30 @@
+{
+  "id": "sail-41c5f7",
+  "title": "A BlockReader over offsets out of order underflows the size of its read",
+  "body": "`BlockReader::next_piece` reads a short record together with the records after it, up to one block. It computes the size of that read as `self.end()? - o.start` (`index.rs`, in `next_piece`), where `end` is the end of the last record in the reader's range. `Index::new` and `Framed::with_index` accept offsets in any order. When the last record of the range sits earlier in the file than the current one, the subtraction underflows a `u64`. A debug build panics. A release build wraps, and the `min` with the block size then reads a whole block from the current record.\n\n## Proposal\n\nThe size of the read is never less than the current record: `self.end()?.saturating_sub(o.start).max(o.n_bytes as u64)`, then capped at the block size as now. A test builds an index with its offsets reversed and checks that the reader hands out the same bytes as `Framed::get`.\n\n## Cost\n\nNo public signature changes.",
+  "type": "bug",
+  "status": "open",
+  "priority": 1,
+  "labels": [
+    "libsail"
+  ],
+  "parent": "sail-1fcd2c",
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T22:24:40.151277781Z",
+  "updated_at": "2026-12-03T22:24:40.151277781Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "e4f4206",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
