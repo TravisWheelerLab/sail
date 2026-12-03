@@ -79,6 +79,11 @@ pub(crate) struct Opts {
     /// drops it so every measured run reads from the disk.
     #[arg(long)]
     pub(crate) warm: bool,
+
+    /// Threads for the benchmarks that run in parallel, which refuse to run
+    /// without it.
+    #[arg(long)]
+    pub(crate) threads: Option<usize>,
 }
 
 impl Opts {
@@ -147,6 +152,27 @@ pub(crate) fn ensure_fixture(fixture: &Fixture, out: &Path, o: &Opts) -> anyhow:
     Ok(())
 }
 
+/// Generate the long-record fixture if it is not already there.
+//
+// apart from ensure_fixture, so only a run that asks for
+// it writes the second gigabyte
+pub(crate) fn ensure_long(fixture: &Fixture, out: &Path, o: &Opts) -> anyhow::Result<()> {
+    if fixture.long.is_file() && !o.fresh {
+        return Ok(());
+    }
+
+    println!("generating {} ...", fixture.long.display());
+
+    PipelineBuilder::new()
+        .stderr_dir(out.join("stderr"))
+        .step(Step::serial([build(&["synth"])]).name("build synth"))
+        .step(Step::serial([synth(&fixture.long).flag("--long")]).name("long fixture"))
+        .build()?
+        .run()?;
+
+    Ok(())
+}
+
 // --- pipeline pieces
 
 /// Where a built binary lands.
@@ -188,6 +214,9 @@ pub(crate) fn synth(fasta: &Path) -> Cmd {
 // first run makes it and the rest find it
 pub(crate) struct Fixture {
     pub(crate) fasta: PathBuf,
+
+    /// The same size in a few long records, which only some benchmarks read.
+    pub(crate) long: PathBuf,
 }
 
 impl Fixture {
@@ -199,6 +228,7 @@ impl Fixture {
             // and a 100mb.fa holding a gigabyte is the drift
             // a filename invites
             fasta: out.join("bench.fa"),
+            long: out.join("long.fa"),
         })
     }
 
@@ -206,14 +236,6 @@ impl Fixture {
     /// is. A damaged one is deleted and made again, which is a person's job.
     pub(crate) fn cached(&self) -> bool {
         self.fasta.is_file()
-    }
-
-    fn counts_path(&self) -> PathBuf {
-        self.beside("counts")
-    }
-
-    fn beside(&self, extension: &str) -> PathBuf {
-        Fixture::beside_path(&self.fasta, extension)
     }
 
     /// `path` with `extension` appended, which is how every index beside the
@@ -225,10 +247,10 @@ impl Fixture {
         name.into()
     }
 
-    /// What the generator says it wrote, as the same `key=value` lines the
-    /// measured binaries print.
-    pub(crate) fn counts(&self) -> anyhow::Result<HashMap<String, u64>> {
-        let at = self.counts_path();
+    /// What the generator says it wrote beside `fasta`, as the same
+    /// `key=value` lines the measured binaries print.
+    pub(crate) fn counts_of(fasta: &Path) -> anyhow::Result<HashMap<String, u64>> {
+        let at = Fixture::beside_path(fasta, "counts");
         let text =
             std::fs::read_to_string(&at).with_context(|| format!("reading {}", at.display()))?;
 
@@ -265,6 +287,20 @@ impl Drop for Fixture {
 }
 
 // --- formatting
+
+/// A fixture's name and what its generator says it holds.
+pub(crate) fn describe(fasta: &Path) -> anyhow::Result<String> {
+    let counts = Fixture::counts_of(fasta)?;
+    let get = |k: &str| counts.get(k).copied().unwrap_or(0);
+    let name = fasta.file_name().unwrap_or_default().to_string_lossy();
+
+    Ok(format!(
+        "{name} - {:.1} GiB, {} records, {} residues",
+        get("bytes") as f64 / (1u64 << 30) as f64,
+        commas(get("records")),
+        commas(get("residues")),
+    ))
+}
 
 pub(crate) fn ms(s: f64) -> String {
     format!("{:.2} ms", s * 1000.0)

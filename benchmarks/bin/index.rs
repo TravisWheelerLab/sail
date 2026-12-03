@@ -29,7 +29,7 @@ use libsail::seq::fasta::FastaDelimiter;
 //
 // mirrors the private CHUNK in libsail's src/index.rs, so
 // the reference issues the same reads as the scan it bounds
-const CHUNK: usize = 64 * 1024;
+const CHUNK: usize = 1 << 20;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

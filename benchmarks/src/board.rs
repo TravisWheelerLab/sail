@@ -36,6 +36,26 @@ const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '�
 /// How often the board repaints itself between events.
 const TICK: Duration = Duration::from_millis(80);
 
+/// Columns the table takes, its two-space indent included.
+//
+// the sum of the widths in the heading's format string in
+// paint, which every row matches. the header is wrapped to
+// it so that nothing above the table is wider than it
+const TABLE_WIDTH: usize = 73;
+
+/// The width of a caption section's label, with the space after it.
+const LABEL_WIDTH: usize = 11;
+
+/// The columns a caption's text starts at: three spaces and the section's
+/// label.
+const CAPTION_INDENT: usize = 3 + LABEL_WIDTH;
+
+/// The width of the column that names a group's input.
+const CASE_WIDTH: usize = 7;
+
+/// The width of the column that names a row.
+const TOOL_WIDTH: usize = 21;
+
 /// One colour per row of a group, so a row is recognisable before it is read.
 //
 // by position rather than by name: under `cli` every
@@ -55,6 +75,9 @@ fn colour_at(n: usize) -> &'static str {
 /// One tool's row under one operation.
 struct Row {
     op: &'static str,
+
+    /// The input this row ran on, or `""` for a group with one input.
+    case: &'static str,
     tool: &'static str,
 
     /// Every wall time reported so far, one per repeat.
@@ -82,6 +105,30 @@ impl Row {
     }
 }
 
+/// One group of rows, as the caller plans it.
+pub(crate) struct Group {
+    pub(crate) name: &'static str,
+
+    /// The sections printed under the board for this group, each a label
+    /// and its text.
+    pub(crate) caption: Vec<(&'static str, String)>,
+
+    /// The row labels, with the one every ratio is against first.
+    pub(crate) rows: Vec<&'static str>,
+
+    /// The inputs the rows run on, each a label and a limit. The limit is the
+    /// most the last row's time may be, as a multiple of the first row's. A
+    /// group with one input gives it the label `""`.
+    pub(crate) cases: Vec<(&'static str, Option<f64>)>,
+}
+
+/// What is printed under the board for one group.
+struct Claim {
+    op: &'static str,
+    caption: Vec<(&'static str, String)>,
+    cases: Vec<(&'static str, Option<f64>)>,
+}
+
 /// What the pipeline is doing right now, for the line under the board.
 struct Running {
     label: String,
@@ -103,12 +150,12 @@ struct State {
 
     /// Why each operation's tools are doing the same work, printed under the
     /// board because a reader who cannot check the claim cannot read the rows.
-    claims: Vec<(&'static str, &'static str)>,
+    claims: Vec<Claim>,
     repeat: usize,
-    header: String,
+    header: Vec<String>,
     tty: bool,
 
-    /// Lines the last paint left on screen, which the next one moves back over.
+    /// Screen rows the last paint took, which the next one moves back over.
     painted: usize,
 }
 
@@ -135,23 +182,33 @@ impl Painter {
 impl Board {
     /// A row per tool per operation, in the order they will run.
     pub(crate) fn new(
-        plan: &[(&'static str, &'static str, Vec<&'static str>)],
-        header: String,
+        plan: &[Group],
+        header: Vec<String>,
         subject: &'static str,
         repeat: usize,
     ) -> Board {
         let mut rows = Vec::new();
-        let claims = plan.iter().map(|(op, why, _)| (*op, *why)).collect();
+        let claims = plan
+            .iter()
+            .map(|group| Claim {
+                op: group.name,
+                caption: group.caption.clone(),
+                cases: group.cases.clone(),
+            })
+            .collect();
 
-        for (op, _, tools) in plan {
-            for tool in tools {
-                rows.push(Row {
-                    op,
-                    tool,
-                    walls: Vec::new(),
-                    sys_s: 0.0,
-                    max_rss_kb: 0,
-                });
+        for group in plan {
+            for (case, _) in &group.cases {
+                for tool in &group.rows {
+                    rows.push(Row {
+                        op: group.name,
+                        case,
+                        tool,
+                        walls: Vec::new(),
+                        sys_s: 0.0,
+                        max_rss_kb: 0,
+                    });
+                }
             }
         }
 
@@ -162,7 +219,12 @@ impl Board {
             started: Instant::now(),
             claims,
             repeat,
-            header,
+            // one column short, for the space paint puts
+            // in front of each line
+            header: header
+                .iter()
+                .flat_map(|line| wrap(line, TABLE_WIDTH - 1))
+                .collect(),
             tty: std::io::stdout().is_terminal(),
             painted: 0,
         })))
@@ -177,7 +239,9 @@ impl Board {
         let mut state = self.0.lock().unwrap();
 
         if !state.tty {
-            println!("{}", state.header);
+            for line in &state.header {
+                println!("{line}");
+            }
 
             return Painter {
                 stop: Arc::new(AtomicBool::new(true)),
@@ -209,8 +273,9 @@ impl Board {
         }
     }
 
-    /// Leave the finished board in the scrollback, with what each row rests on.
-    pub(crate) fn finish(&self) {
+    /// Leave the finished board in the scrollback, with what each row rests
+    /// on. Returns one line for each group that went over its limit.
+    pub(crate) fn finish(&self) -> Vec<String> {
         let mut state = self.0.lock().unwrap();
         state.running = None;
 
@@ -218,12 +283,56 @@ impl Board {
             paint(&mut state);
         }
 
+        let mut missed = Vec::new();
+        let say = |line: String| println!("{}", if state.tty { line } else { plain(&line) });
+
         println!();
-        for (op, why) in &state.claims {
-            let line = format!("  {DIM}{op:<11} {why}{RESET}");
-            println!("{}", if state.tty { line } else { plain(&line) });
+        for claim in &state.claims {
+            say(format!(" {BOLD}{}{RESET}", claim.op));
+
+            for (label, text) in &claim.caption {
+                // a section's label goes on its first line only
+                let mut label = *label;
+
+                for part in wrap(text, TABLE_WIDTH - CAPTION_INDENT) {
+                    say(format!("   {label:<LABEL_WIDTH$}{DIM}{part}{RESET}"));
+
+                    label = "";
+                }
+            }
+
+            let mut label = "limit";
+            for (case, limit) in &claim.cases {
+                let (Some(limit), Some(ratio)) = (*limit, last_ratio(&state, claim.op, case))
+                else {
+                    continue;
+                };
+
+                let on = if case.is_empty() {
+                    String::new()
+                } else {
+                    format!(" on {case}")
+                };
+                let (colour, verdict) = if ratio <= limit {
+                    (GREEN, "met")
+                } else {
+                    missed.push(format!(
+                        "{}{on} took {ratio:.2}x its reference, and its limit is {limit:.2}x",
+                        claim.op
+                    ));
+
+                    (RED, "missed")
+                };
+                say(format!(
+                    "   {label:<LABEL_WIDTH$}{colour}{limit:.2}x{on}, {verdict} at {ratio:.2}x{RESET}"
+                ));
+
+                label = "";
+            }
+            println!();
         }
-        println!();
+
+        missed
     }
 }
 
@@ -246,6 +355,7 @@ impl Sink for Board {
         let (Some(op), Some(bench)) = (item.fields().get("op"), item.fields().get("bench")) else {
             return Ok(());
         };
+        let case = item.fields().get("input").map_or("", |case| case.as_str());
         let Some(t) = item.status().timing() else {
             return Ok(());
         };
@@ -256,7 +366,7 @@ impl Sink for Board {
         let Some(row) = state
             .rows
             .iter_mut()
-            .find(|r| r.op == op && r.tool == bench)
+            .find(|r| r.op == op && r.case == case && r.tool == bench)
         else {
             return Ok(());
         };
@@ -270,12 +380,17 @@ impl Sink for Board {
         row.max_rss_kb = row.max_rss_kb.max(t.max_rss_kb.unwrap_or(0));
 
         let full = row.walls.len() == repeat;
-        let (op, tool) = (row.op, row.tool);
+        let (op, case, tool) = (row.op, row.case, row.tool);
 
         if state.tty {
             paint(&mut state);
         } else if full {
-            println!("{}", plain(&line_for(&state, op, tool)));
+            // the group's name, above the first of its rows
+            let first = state.rows.iter().find(|r| r.op == op);
+            if first.is_some_and(|r| r.case == case && r.tool == tool) {
+                println!(" {op}");
+            }
+            println!("{}", plain(&line_for(&state, op, case, tool)));
         }
 
         Ok(())
@@ -284,51 +399,56 @@ impl Sink for Board {
 
 // --- drawing
 
-/// The first row of `op`, which every ratio in the group is against.
+/// The first row of `op` on `case`, which every ratio in the group is
+/// against.
 //
 // first rather than fastest: the question a group answers is
 // what the others cost relative to the one being measured,
 // and that is the one written down first
-fn subject_of(state: &State, op: &str) -> Option<f64> {
+fn subject_of(state: &State, op: &str, case: &str) -> Option<f64> {
     state
         .rows
         .iter()
-        .find(|r| r.op == op)
+        .find(|r| r.op == op && r.case == case)
         .and_then(|r| r.stats().map(|(w, _)| w))
 }
 
-/// Where `tool` sits among `op`'s rows.
-fn place_of(state: &State, op: &str, tool: &str) -> usize {
+/// The best time of the last row of `op` on `case` over the best time of the
+/// first.
+fn last_ratio(state: &State, op: &str, case: &str) -> Option<f64> {
+    let last = state.rows.iter().rfind(|r| r.op == op && r.case == case)?;
+
+    Some(last.stats()?.0 / subject_of(state, op, case)?)
+}
+
+/// Where `tool` sits among the rows of `op` on `case`.
+fn place_of(state: &State, op: &str, case: &str, tool: &str) -> usize {
     state
         .rows
         .iter()
-        .filter(|r| r.op == op)
+        .filter(|r| r.op == op && r.case == case)
         .position(|r| r.tool == tool)
         .unwrap_or(0)
 }
 
-fn line_for(state: &State, op: &str, tool: &str) -> String {
+fn line_for(state: &State, op: &str, case: &str, tool: &str) -> String {
     let row = state
         .rows
         .iter()
-        .find(|r| r.op == op && r.tool == tool)
+        .find(|r| r.op == op && r.case == case && r.tool == tool)
         .expect("a row that was just written");
 
-    let place = place_of(state, op, tool);
+    let place = place_of(state, op, case, tool);
     let subject = place == 0;
-    let first = state
-        .rows
-        .iter()
-        .find(|r| r.op == op)
-        .is_some_and(|r| std::ptr::eq(r, row));
 
-    let label = if first { op } else { "" };
+    // the input's name goes on the first of its rows only
+    let label = if subject { case } else { "" };
 
     let colour = colour_at(place);
     let weight = if subject { BOLD } else { "" };
 
     let Some((wall, stddev)) = row.stats() else {
-        return format!("  {DIM}{label:<11} {tool:<13}       —{RESET}");
+        return format!("  {DIM}{label:<CASE_WIDTH$} {tool:<TOOL_WIDTH$}       —{RESET}");
     };
 
     // still running: a spinner rather than a bar, so a row
@@ -338,14 +458,14 @@ fn line_for(state: &State, op: &str, tool: &str) -> String {
             [(state.started.elapsed().as_secs_f64() / TICK.as_secs_f64()) as usize % SPINNER.len()];
 
         return format!(
-            "  {label:<11} {weight}{colour}{tool:<13}{RESET} {colour}{frame}{RESET} \
+            "  {label:<CASE_WIDTH$} {weight}{colour}{tool:<TOOL_WIDTH$}{RESET} {colour}{frame}{RESET} \
              {DIM}{}/{}{RESET}",
             row.walls.len(),
             state.repeat,
         );
     }
 
-    let ratio = subject_of(state, op).map(|s| wall / s);
+    let ratio = subject_of(state, op, case).map(|s| wall / s);
 
     let ratio_text = match ratio {
         Some(r) if (r - 1.0).abs() < 0.005 => format!("{DIM}1.00x{RESET}"),
@@ -355,7 +475,7 @@ fn line_for(state: &State, op: &str, tool: &str) -> String {
     };
 
     format!(
-        "  {label:<11} {weight}{colour}{tool:<13} {:>11} {DIM}{:>9}{RESET}{weight}{colour} {:>10}{RESET} {:>8}",
+        "  {label:<CASE_WIDTH$} {weight}{colour}{tool:<TOOL_WIDTH$} {:>11} {DIM}{:>9}{RESET}{weight}{colour} {:>10}{RESET} {:>8}",
         ms(wall),
         ms(stddev),
         // ru_maxrss is KiB on linux, so this is MiB and
@@ -367,30 +487,35 @@ fn line_for(state: &State, op: &str, tool: &str) -> String {
 
 /// Rewrite the whole board in place.
 //
-// the cursor goes back over what was painted and every line
-// is cleared before it is written, because a shorter line
-// would otherwise leave the tail of a longer one behind
+// the cursor goes back over the rows the last paint took
+// and clears from there to the end of the screen, because a
+// shorter line would otherwise leave the tail of a longer
+// one behind
 fn paint(state: &mut State) {
     let mut out = std::io::stdout().lock();
 
     if state.painted > 0 {
-        let _ = write!(out, "\x1b[{}A", state.painted);
+        let _ = write!(out, "\x1b[{}A\x1b[J", state.painted);
     }
 
-    let mut lines = vec![
-        format!("\x1b[2K {DIM}{}{RESET}", state.header),
-        "\x1b[2K".to_string(),
+    let mut lines: Vec<String> = state
+        .header
+        .iter()
+        .map(|line| format!(" {DIM}{line}{RESET}"))
+        .collect();
+    lines.extend([
+        String::new(),
         format!(
-            "\x1b[2K  {BOLD}{:<11} {:<13} {:>11} {:>9} {:>10} {:>8}{RESET}",
-            "operation",
+            "  {BOLD}{:<CASE_WIDTH$} {:<TOOL_WIDTH$} {:>11} {:>9} {:>10} {:>8}{RESET}",
+            "input",
             "tool",
             "wall",
             "±",
             "rss",
             format!("vs {}", state.subject)
         ),
-        format!("\x1b[2K  {DIM}{}{RESET}", "─".repeat(67)),
-    ];
+        format!("  {DIM}{}{RESET}", "─".repeat(TABLE_WIDTH - 2)),
+    ]);
 
     let ops: Vec<&str> = {
         let mut seen = Vec::new();
@@ -406,31 +531,82 @@ fn paint(state: &mut State) {
         // a rule between groups, so the eye reads one
         // operation's tools together rather than a column
         if n > 0 {
-            lines.push(format!("\x1b[2K  {DIM}{}{RESET}", "┄".repeat(67)));
+            lines.push(format!("  {DIM}{}{RESET}", "┄".repeat(TABLE_WIDTH - 2)));
         }
+        lines.push(format!(" {BOLD}{op}{RESET}"));
 
-        for tool in state
+        for (case, tool) in state
             .rows
             .iter()
             .filter(|r| r.op == *op)
-            .map(|r| r.tool)
+            .map(|r| (r.case, r.tool))
             .collect::<Vec<_>>()
         {
-            lines.push(format!("\x1b[2K{}", line_for(state, op, tool)));
+            lines.push(line_for(state, op, case, tool));
         }
     }
 
-    lines.push("\x1b[2K".to_string());
-    for line in status(state) {
-        lines.push(format!("\x1b[2K{line}"));
-    }
+    lines.push(String::new());
+    lines.extend(status(state));
 
     for line in &lines {
         let _ = writeln!(out, "{line}");
     }
     let _ = out.flush();
 
-    state.painted = lines.len();
+    // the width is read on every paint, so a resize between
+    // two paints is counted at the new width
+    let width = columns();
+    state.painted = lines.iter().map(|line| rows(line, width)).sum();
+}
+
+/// `text` broken at spaces into lines of at most `width` characters, with a
+/// word longer than `width` cut where it reaches it.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+
+    for word in text.split(' ') {
+        let chars: Vec<char> = word.chars().collect();
+        for piece in chars.chunks(width) {
+            let len = line.chars().count();
+            if len > 0 && len + 1 + piece.len() > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.extend(piece);
+        }
+    }
+    lines.push(line);
+
+    lines
+}
+
+/// The screen rows `line` takes once a terminal `width` columns wide wraps it.
+fn rows(line: &str, width: usize) -> usize {
+    plain(line).chars().count().div_ceil(width).max(1)
+}
+
+/// The width of the terminal on stdout, or 80 where it reports none.
+fn columns() -> usize {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    // SAFETY: TIOCGWINSZ writes one winsize through the
+    //         pointer, which points at a live local
+    let rc = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+
+    if rc == 0 && size.ws_col > 0 {
+        size.ws_col as usize
+    } else {
+        80
+    }
 }
 
 /// The line under the board: what is running, how long it has been, and how

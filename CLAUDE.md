@@ -135,6 +135,51 @@ are pinned because they are part of the measurement. Every measured run reads
 from disk; `--warm` keeps the page cache, and the board's header says which it
 was, since the two are not comparable.
 
+**Benchmark entries.** Every API benchmark makes one comparison. It has a
+reference and a candidate, and the two differ in one thing. A comparison of
+more than one thing is split into several benchmarks. The entry in
+`benchmarks/src/api.rs` says what kind of thing the reference is, how many
+threads each implementation uses, and which inputs it runs on. The board prints
+all of it under the numbers.
+
+The name of a benchmark says what it compares. Never shorten a name to fit the
+board. An implementation's label is the function it calls, with its type.
+
+A reference is one of four kinds.
+
+- A floor does less work than the candidate, in the same way. Its text says
+  what the floor does. When the floor does a different search from the
+  candidate, its text says that too.
+- libsail is another choice inside libsail.
+- A competitor is another library that someone would use in place of libsail.
+- Bespoke code is written for this one piece of work, with no library's
+  generality. libsail need not beat it.
+
+Each input has its own limit. The limit is the most the candidate's time may
+be, as a multiple of the reference's. The run fails above it. Set each limit a
+little above the larger of the warm and the cold ratio, so that a regression
+fails the run. A benchmark with a threaded implementation has no limit yet,
+since its ratio moves with the thread count.
+
+**Benchmark text.** These rules hold for every sentence in an entry.
+
+- Each sentence has one idea, and a comma never carries a second one.
+- Each sentence is active, in the present tense, and names its actor. libsail or
+  a function does the work.
+- One thing has one name, every time.
+- Write "X against Y", never "X with Y".
+- Write "each implementation", never "each row". The text describes the code,
+  not how the board lays it out.
+- The text never repeats what a field of the entry already says, such as the
+  thread count.
+- The mechanism is what the candidate does that the reference does not, usually
+  in one sentence.
+- Only a reference that is not libsail has a second text. It says how the
+  reference was built and why it was chosen.
+- Never name the project a bespoke reference came from.
+- Draft with these habits, which come from ASD-STE100, then run the `deslop`
+  skill on the draft.
+
 ## checks
 
 ```console

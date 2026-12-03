@@ -2,7 +2,8 @@
 //! against, and the name list `compare fetch` asks for.
 //!
 //! ```text
-//! synth <path>   write <path>, <path>.counts and <path>.names
+//! synth <path>          write <path>, <path>.counts and <path>.names
+//! synth --long <path>   write <path> and <path>.counts, as a few long records
 //! ```
 //!
 //! Its own binary so no measured one links a random number generator into a
@@ -50,6 +51,9 @@ const MIN_LEN: usize = 10;
 /// proteome could hold.
 const MAX_LEN: usize = 35_000;
 
+/// Residues in each record of the `--long` fixture, 32 records to [`SIZE`].
+const LONG_LEN: usize = SIZE / 32;
+
 const AMINO: &[u8] = b"ACDEFGHIKLMNPQRSTVWY";
 
 /// Names written to `<path>.names`, for the operations that work from a list
@@ -80,16 +84,22 @@ struct Counts {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [path] = args.as_slice() else {
-        eprintln!("usage: synth <path>");
-        return ExitCode::FAILURE;
+    let (long, path) = match args.as_slice() {
+        [path] => (false, path),
+        [flag, path] if flag == "--long" => (true, path),
+        _ => {
+            eprintln!("usage: synth [--long] <path>");
+            return ExitCode::FAILURE;
+        }
     };
 
     let path = Path::new(path);
 
-    match synth(path)
+    match synth(path, long)
         .and_then(|mut c| {
-            c.fetch_names = write_names(path, c.records)?;
+            if !long {
+                c.fetch_names = write_names(path, c.records)?;
+            }
             Ok(c)
         })
         .and_then(|c| write_counts(path, &c))
@@ -102,8 +112,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Write a FASTA file of roughly [`SIZE`] bytes to `path`.
-fn synth(path: &Path) -> std::io::Result<Counts> {
+/// Write a FASTA file of roughly [`SIZE`] bytes to `path`, of [`LONG_LEN`]
+/// records if `long` and of log-normal ones otherwise.
+fn synth(path: &Path, long: bool) -> std::io::Result<Counts> {
     let mut rng = StdRng::seed_from_u64(SEED);
 
     // why: an rng call per byte would cost more than every
@@ -128,7 +139,7 @@ fn synth(path: &Path) -> std::io::Result<Counts> {
         records += 1;
         lines += 1;
 
-        let mut left = lognormal(&mut rng);
+        let mut left = if long { LONG_LEN } else { lognormal(&mut rng) };
         while left > 0 {
             let line = LINE_WIDTH.min(left);
 

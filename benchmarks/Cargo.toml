@@ -13,8 +13,10 @@ clap = { version = "4", features = ["derive"] }
 michi = "0.1.0"
 anyhow = "1.0.104"
 memchr = "2.8"
+needletail = "0.7.4"
 libc = "0.2"
 rand = "0.10.2"
+rayon = "1.10"
 
 [[bin]]
 name = "index"
@@ -31,6 +33,18 @@ path = "bin/mmap.rs"
 [[bin]]
 name = "order"
 path = "bin/order.rs"
+
+[[bin]]
+name = "frame"
+path = "bin/frame.rs"
+
+[[bin]]
+name = "open"
+path = "bin/open.rs"
+
+[[bin]]
+name = "read"
+path = "bin/read/main.rs"
 
 [[bin]]
 name = "evict"

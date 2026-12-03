@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use michi::{Cmd, PipelineBuilder, Step, Table};
 
-use crate::board::Board;
-use crate::{Fixture, Opts, commas, ensure_fixture, evict, reset};
+use crate::board::{Board, Group};
+use crate::{Fixture, Opts, describe, ensure_fixture, evict, reset};
 
 // ---
 
@@ -610,25 +610,22 @@ pub(crate) fn run(which: Option<&str>, o: &Opts) -> anyhow::Result<()> {
     let fixture = Fixture::at(&out)?;
     ensure_fixture(&fixture, &out, o)?;
 
-    let counts = fixture.counts()?;
-    let get = |k: &str| counts.get(k).copied().unwrap_or(0);
-    let header = format!(
-        "bench.fa - {} bytes, {} records, {} residues - min of {} - {}",
-        commas(get("bytes")),
-        commas(get("records")),
-        commas(get("residues")),
-        o.repeat,
-        if o.warm { "warm" } else { "cold" }
-    );
+    let header = vec![
+        describe(&fixture.fasta)?,
+        format!(
+            "min of {} - {}",
+            o.repeat,
+            if o.warm { "warm" } else { "cold" }
+        ),
+    ];
 
-    let plan: Vec<(&'static str, &'static str, Vec<&'static str>)> = chosen
+    let plan: Vec<Group> = chosen
         .iter()
-        .map(|op| {
-            (
-                op.name,
-                op.same_work,
-                op.tools.iter().map(|t| t.name).collect(),
-            )
+        .map(|op| Group {
+            name: op.name,
+            caption: vec![("work", op.same_work.to_string())],
+            rows: op.tools.iter().map(|t| t.name).collect(),
+            cases: vec![("", None)],
         })
         .collect();
 
@@ -644,6 +641,7 @@ pub(crate) fn run(which: Option<&str>, o: &Opts) -> anyhow::Result<()> {
     painter.stop();
     ran?;
 
+    // no group here carries a limit
     board.finish();
 
     Ok(())
