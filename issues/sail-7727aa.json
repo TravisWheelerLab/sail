@@ -15,7 +15,7 @@
   "lease_expires": "2026-12-03T05:22:39.512828746Z",
   "defer_until": null,
   "created_at": "2026-12-03T04:57:51.760370655Z",
-  "updated_at": "2026-12-03T05:11:46.542786281Z",
+  "updated_at": "2026-12-03T05:25:50.53879589Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -26,6 +26,14 @@
       "author": "Jack Roddy/a50dbc87",
       "text": "Built on `dev` and not yet committed. The builder, the three functions on `Index` and the private FASTA scan are in `index.rs`. Two things differ from the proposal. `Index::length` returns `Option<u64>` and not a `Result`, since lengths are only ever held in memory. For Stockholm and p7hmm, `names` runs the existing `Framed::name_index` after a plain threaded scan, because their names sit inside the record and not on a header line.\n\nMeasured on an AMD Ryzen 7 9800X3D with a warm cache, with the `read-against-bespoke` candidate on the builder over a mapped file. Each cell is the candidate over the bespoke reader, as the minimum of 5 runs.\n\n| input | 4 threads | 8 threads |\n|---|---|---|\n| 2.66 M short records | 1.65x | 2.00x |\n| 32 records of 32 MiB | 0.77x | 0.97x |\n\nThe parts of the builder on short records at 8 threads:\n\n| part | time | threads |\n|---|---|---|\n| scan, with names and lengths | 34 ms | 8 |\n| copy the threads' lists into one | 13 ms | 1 |\n| compute offsets and lengths | 8 ms | 1 |\n| sort the names for lookup | 152 ms | 1 |\n\nOn long records the scan took 22 ms at 8 threads and the other parts took nothing.\n\nThe sort is the first open question in the body. Without it the short-record run would take about 166 ms against 159 ms. The two serial steps before it are the second question, at 21 ms together. For the third, the same candidate over `open` in place of `map` took 458 ms on short records and 150 ms on long ones at 8 threads, against 318 ms and 88 ms.",
       "commit": "9801344",
+      "branch": "dev"
+    },
+    {
+      "id": "259b6613",
+      "at": "2026-12-03T05:25:50.53879523Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "After the name table became lazy, the candidate took 0.94 times the bespoke reader on short records and 0.78 times on long ones at 4 threads, and 1.05 times and 0.97 times at 8 threads. The first open question is settled that way: `Index::position` and `Index::write` sort the names when they first need the order. The other two are still open, the serial join at 21 ms on short records and reads from a plain file.",
+      "commit": "4a04e57",
       "branch": "dev"
     }
   ],
