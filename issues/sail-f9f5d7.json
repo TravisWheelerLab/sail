@@ -17,11 +17,20 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:07:12.895999152Z",
-  "updated_at": "2026-12-02T23:07:12.895999152Z",
+  "updated_at": "2026-12-03T00:04:36.65645811Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "ad659924",
+      "at": "2026-12-03T00:04:36.65645727Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Measured at 21feb92 on an AMD Ryzen 7 9800X3D 8-Core Processor, 4 threads, warm cache, with `concat-long` on 32 records of 32 MiB. `Fasta::open_threaded` took 152 ms. The reference read and joined the whole file in 121 ms. The `framed, threaded` variant took 111 ms, with `Framed::map_threaded` at 23 ms, a parallel count at 19 ms and a parallel copy at 60 ms. So a caller that works from framed bytes is already ahead of the reference on long records, and only the parsed path is behind.",
+      "commit": "21feb92",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
