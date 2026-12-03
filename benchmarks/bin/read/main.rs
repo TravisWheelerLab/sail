@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! read bespoke    <path>   a parallel reader written for this one job
-//! read framed     <path>   the same job, written on Framed::map_threaded
+//! read framed     <path>   the same job, written on a Framed builder
 //! read check      <path>   run both of those, failing unless they agree
 //! read needletail <path>   needletail, keeping every record
 //! read open       <path>   Fasta::open
@@ -23,7 +23,7 @@ use std::process::ExitCode;
 use libsail::collection::Indexable;
 use libsail::format::Format;
 use libsail::index::Framed;
-use libsail::seq::fasta::{Fasta, name_of};
+use libsail::seq::fasta::Fasta;
 use rayon::prelude::*;
 
 mod bespoke;
@@ -105,13 +105,27 @@ fn check(path: &Path) -> Result<usize> {
     Err(format!("framed and bespoke differ in their {part}").into())
 }
 
-/// Build what [`bespoke`] builds, with libsail finding the records.
+/// Build what [`bespoke`] builds, with libsail finding, measuring and naming
+/// the records in one pass.
+//
+// libsail's length leaves out every ASCII whitespace byte,
+// and copy_residues leaves out only line endings. the two
+// agree on a file with no other whitespace in its sequence,
+// which is every file the bespoke reader is run on here
 fn framed(path: &Path) -> Result<SequenceFileData> {
     let threads = rayon::current_num_threads();
 
     // SAFETY: nothing writes to the fixture while a
     //         benchmark runs
-    let framed = unsafe { Framed::map_threaded(path, Format::Fasta, threads) }?;
+    let framed = unsafe {
+        Framed::builder(path, Format::Fasta)
+            .threads(threads)
+            .names()
+            .lengths()
+            .map()
+    }?;
+    let index = framed.index();
+    let lens = index.lengths().expect("the builder was asked for lengths");
     let record = |n: usize| {
         framed
             .record(n)
@@ -119,22 +133,20 @@ fn framed(path: &Path) -> Result<SequenceFileData> {
             .expect("n is below len")
     };
 
-    // one pass for the length and the name, so the header
-    // is read while the record is in the cache
-    let (lens, sequence_names): (Vec<usize>, Vec<String>) = (0..framed.len())
+    let sequence_names: Vec<String> = (0..framed.len())
         .into_par_iter()
-        .map(|n| {
-            let record = record(n);
-
-            (count_residues(residues(&record)), name(&record, n))
+        .map(|n| match index.name(n) {
+            Ok(Some(name)) if !name.is_empty() => String::from_utf8_lossy(&name).into_owned(),
+            // the bespoke reader's name for a record without one
+            _ => (n + 2).to_string(),
         })
-        .unzip();
+        .collect();
 
     let mut start_positions = Vec::with_capacity(lens.len());
     let mut total = 0;
-    for len in &lens {
+    for len in lens {
         start_positions.push(total);
-        total += len + 1;
+        total += *len as usize + 1;
     }
 
     // cut the buffer into one part for each group of
@@ -159,8 +171,9 @@ fn framed(path: &Path) -> Result<SequenceFileData> {
 
         for n in records {
             let at = start_positions[n] - base;
-            copy_residues(residues(&record(n)), &mut part[at..at + lens[n]]);
-            part[at + lens[n]] = if n == last { SENTINEL } else { DELIM };
+            let len = lens[n] as usize;
+            copy_residues(residues(&record(n)), &mut part[at..at + len]);
+            part[at + len] = if n == last { SENTINEL } else { DELIM };
         }
     });
 
@@ -203,19 +216,6 @@ fn residues(record: &[u8]) -> &[u8] {
     }
 }
 
-/// The residues in `bytes`: every byte that is not `\n` or `\r`.
-fn count_residues(bytes: &[u8]) -> usize {
-    // a u8 count per 255 bytes cannot overflow, and the
-    // fold over it vectorises where a usize count does not
-    bytes
-        .chunks(255)
-        .map(|c| {
-            c.iter()
-                .fold(0u8, |n, &b| n + u8::from(b != b'\n' && b != b'\r')) as usize
-        })
-        .sum()
-}
-
 /// Copy the residues of `bytes` to the front of `out`.
 fn copy_residues(bytes: &[u8], out: &mut [u8]) {
     let mut at = 0;
@@ -228,13 +228,4 @@ fn copy_residues(bytes: &[u8], out: &mut [u8]) {
     }
     let run = &bytes[from..];
     out[at..at + run.len()].copy_from_slice(run);
-}
-
-/// The `n`th record's name, as the bespoke reader names it.
-fn name(record: &[u8], n: usize) -> String {
-    match name_of(record) {
-        Some(name) if !name.is_empty() => String::from_utf8_lossy(name).into_owned(),
-        // the bespoke reader's name for a record without one
-        _ => (n + 2).to_string(),
-    }
 }

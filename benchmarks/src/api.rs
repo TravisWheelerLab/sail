@@ -306,8 +306,8 @@ fn benches() -> Vec<Bench> {
                         the records itself. It reads the file in blocks of 1 MiB on many \
                         threads.",
             },
-            mechanism: "libsail finds each record with Framed::map_threaded. Then the \
-                        candidate counts the residues and takes the name of each record. Then \
+            mechanism: "libsail finds each record with a Framed builder. In the same pass \
+                        libsail records the name and the sequence length of each record. Then \
                         the candidate copies the residues into the buffer.",
             cases: &[
                 Case {

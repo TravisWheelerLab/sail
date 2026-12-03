@@ -19,6 +19,20 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
   record much longer than the rest is not shared.
 - Each of these takes a thread count, and a count of 0 is an error. `libsail`
   runs scoped `std` threads for the length of the call and gains no dependency.
+- `Framed::builder` returns a `FramedBuilder`, with one method for each thing a
+  scan can do beside framing. `threads` sets the thread count, `names` records
+  every record's name, and `lengths` records every FASTA record's sequence
+  length. `open` reads the file and `map` maps it.
+- `Index::lengths`, `Index::length` and `Index::has_lengths` read the sequence
+  lengths a builder recorded. `Index::write` does not save them.
+
+### Changed
+
+- A named index sorts its names the first time `Index::position` or
+  `Index::write` needs the order, not when the names are recorded. Sorting
+  2.66 M names took 152 ms on one thread. `Index::build_named`,
+  `Index::name_with` and `Framed::name_index` return sooner by that much, and
+  the first lookup by name pays it.
 
 ## [0.4.4] - 2026-11-23
 

@@ -15,6 +15,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use memchr::memmem;
@@ -516,6 +517,10 @@ enum Body {
         // pass over every record's bytes that most callers
         // never want
         names: Option<Names>,
+
+        /// Every record's sequence length, absent unless
+        /// [`FramedBuilder::lengths`] asked for it.
+        lengths: Option<Vec<u64>>,
     },
 
     /// Left in the file, by [`Index::open`], and read an entry at a time.
@@ -627,7 +632,7 @@ impl Body {
 }
 
 /// The name layer: the names themselves, and an ordering of them for lookup.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Names {
     /// Every name, concatenated.
     blob: Vec<u8>,
@@ -644,7 +649,20 @@ struct Names {
     // a sorted permutation rather than a map: position is a
     // partition_point over it, and it writes out as a flat
     // run of u32
-    by_name: Vec<u32>,
+    //
+    // built when first asked for: sorting 2.66 M names took
+    // 152 ms on one thread, which was half of a threaded
+    // scan and copy of that file, and a caller that reads
+    // names in file order never looks one up
+    by_name: OnceLock<Vec<u32>>,
+}
+
+impl PartialEq for Names {
+    // by_name is derived from the other two, and may not be
+    // built yet on either side
+    fn eq(&self, other: &Names) -> bool {
+        self.blob == other.blob && self.spans == other.spans
+    }
 }
 
 /// Where one name sits in [`Names::blob`].
@@ -734,43 +752,71 @@ impl NameBuilder {
         Ok(())
     }
 
+    /// Add every name of `next`, whose records follow this builder's.
+    fn append(&mut self, next: NameBuilder) -> Result<()> {
+        let base = self.blob.len() as u64;
+        if base + next.blob.len() as u64 > MAX_BLOB {
+            bail_parse!("record names past {MAX_BLOB} bytes exceed what an index holds")
+        }
+
+        self.blob.extend_from_slice(&next.blob);
+        self.spans.extend(
+            next.spans
+                .into_iter()
+                .map(|span| span.map(|s| Span::new(base + s.start(), s.len()))),
+        );
+
+        Ok(())
+    }
+
     fn finish(self) -> Names {
         let NameBuilder { blob, spans } = self;
-
-        // each entry carries its span, so a comparison
-        // reads the blob straight away. looking the span up
-        // through spans[n] cost a second cache miss per
-        // side: 0.70 s against 0.23 s on 2.4M names in
-        // shuffled order
-        let mut keyed: Vec<(Span, u32)> = spans
-            .iter()
-            .enumerate()
-            .filter_map(|(n, span)| Some(((*span)?, n as u32)))
-            .collect();
-
-        // unstable, with the position breaking ties, which is
-        // the stable order: equal names stay in file order
-        // and position answers with the first of a repeat --
-        // the rule collection::Indexable::index_by follows
-        keyed.sort_unstable_by(|&(a, m), &(b, n)| {
-            name_at(&blob, a).cmp(name_at(&blob, b)).then(m.cmp(&n))
-        });
-
-        // copied out rather than collected in place, which
-        // would keep keyed's 16-byte slots as by_name's
-        // allocation
-        let mut by_name = Vec::with_capacity(keyed.len());
-        by_name.extend(keyed.iter().map(|&(_, n)| n));
 
         Names {
             blob,
             spans,
-            by_name,
+            by_name: OnceLock::new(),
         }
     }
 }
 
+/// The named records' positions, ordered by their names.
+fn order_by_name(blob: &[u8], spans: &[Option<Span>]) -> Vec<u32> {
+    // each entry carries its span, so a comparison
+    // reads the blob straight away. looking the span up
+    // through spans[n] cost a second cache miss per
+    // side: 0.70 s against 0.23 s on 2.4M names in
+    // shuffled order
+    let mut keyed: Vec<(Span, u32)> = spans
+        .iter()
+        .enumerate()
+        .filter_map(|(n, span)| Some(((*span)?, n as u32)))
+        .collect();
+
+    // unstable, with the position breaking ties, which is
+    // the stable order: equal names stay in file order
+    // and position answers with the first of a repeat --
+    // the rule collection::Indexable::index_by follows
+    keyed.sort_unstable_by(|&(a, m), &(b, n)| {
+        name_at(blob, a).cmp(name_at(blob, b)).then(m.cmp(&n))
+    });
+
+    // copied out rather than collected in place, which
+    // would keep keyed's 16-byte slots as by_name's
+    // allocation
+    let mut by_name = Vec::with_capacity(keyed.len());
+    by_name.extend(keyed.iter().map(|&(_, n)| n));
+
+    by_name
+}
+
 impl Names {
+    /// The named records' positions, ordered by their names.
+    fn by_name(&self) -> &[u32] {
+        self.by_name
+            .get_or_init(|| order_by_name(&self.blob, &self.spans))
+    }
+
     fn name(&self, n: usize) -> Option<&[u8]> {
         name_in(&self.blob, *self.spans.get(n)?)
     }
@@ -783,6 +829,7 @@ impl Index {
             body: Body::Memory {
                 offsets,
                 names: None,
+                lengths: None,
             },
         }
     }
@@ -823,6 +870,27 @@ impl Index {
         self.body.has_names()
     }
 
+    /// Whether the index holds every record's sequence length.
+    pub fn has_lengths(&self) -> bool {
+        self.lengths().is_some()
+    }
+
+    /// The `n`th record's sequence length, `None` when the index holds no
+    /// lengths or `n` is past the end.
+    pub fn length(&self, n: usize) -> Option<u64> {
+        self.lengths()?.get(n).copied()
+    }
+
+    /// Every record's sequence length at once, `None` when the index holds
+    /// none. A length is the number of bytes the format's parser keeps as the
+    /// sequence.
+    pub fn lengths(&self) -> Option<&[u64]> {
+        match &self.body {
+            Body::Memory { lengths, .. } => lengths.as_deref(),
+            Body::File { .. } => None,
+        }
+    }
+
     /// The `n`th record's name, `None` when the index is unnamed or that
     /// record carries no name.
     ///
@@ -845,11 +913,11 @@ impl Index {
                     return Ok(None);
                 };
 
-                let at = names
-                    .by_name
-                    .partition_point(|&n| names.name(n as usize).unwrap_or_default() < name);
+                let by_name = names.by_name();
+                let at =
+                    by_name.partition_point(|&n| names.name(n as usize).unwrap_or_default() < name);
 
-                let Some(&n) = names.by_name.get(at) else {
+                let Some(&n) = by_name.get(at) else {
                     return Ok(None);
                 };
                 let n = n as usize;
@@ -925,6 +993,18 @@ impl Index {
         }
 
         Ok(offsets)
+    }
+
+    /// The index of a FASTA file, from what a scan found in it.
+    fn of_fasta(found: FastaFound) -> Index {
+        Index {
+            format: Format::Fasta,
+            body: Body::Memory {
+                offsets: found.offsets,
+                names: found.names,
+                lengths: found.lengths,
+            },
+        }
     }
 
     /// Attach a name layer, once [`nameable`](Self::nameable) has passed.
@@ -1050,7 +1130,7 @@ impl Index {
 
         // an index left in its file is written back by
         // copying that file, not by this
-        let Body::Memory { offsets, names } = &self.body else {
+        let Body::Memory { offsets, names, .. } = &self.body else {
             bail_parse!("an index opened in place is already written")
         };
 
@@ -1085,8 +1165,9 @@ impl Index {
             w.write_all(&len.to_le_bytes())?;
         }
 
-        w.write_all(&(names.by_name.len() as u64).to_le_bytes())?;
-        for &n in &names.by_name {
+        let by_name = names.by_name();
+        w.write_all(&(by_name.len() as u64).to_le_bytes())?;
+        for &n in by_name {
             w.write_all(&n.to_le_bytes())?;
         }
 
@@ -1130,7 +1211,11 @@ impl Index {
         Ok((
             Index {
                 format,
-                body: Body::Memory { offsets, names },
+                body: Body::Memory {
+                    offsets,
+                    names,
+                    lengths: None,
+                },
             },
             len,
             UNIX_EPOCH + std::time::Duration::new(secs, nanos),
@@ -1276,7 +1361,7 @@ fn read_names<R: Read>(r: &mut R, count: usize) -> Result<Names> {
     Ok(Names {
         blob,
         spans,
-        by_name,
+        by_name: OnceLock::from(by_name),
     })
 }
 
@@ -2122,6 +2207,414 @@ fn delim_of(format: Format) -> (&'static [u8], Delimiter) {
         Format::Stockholm => (StockholmDelimiter::DELIM, StockholmDelimiter::DELIM_TYPE),
         Format::Hmm => (HmmDelimiter::DELIM, HmmDelimiter::DELIM_TYPE),
     }
+}
+
+// --- a FASTA scan that also names and measures
+
+/// Bytes of a mapped file scanned at a time, so that the count of a
+/// record's whitespace reads bytes the delimiter search has just read.
+//
+// TODO: 256 KiB is a guess at a size that stays in a core's
+//       cache. nothing has measured another
+#[cfg(feature = "mmap")]
+const BLOCK: usize = 256 << 10;
+
+/// What a FASTA scan records beside each record's offset.
+#[derive(Clone, Copy)]
+struct Extras {
+    names: bool,
+    lengths: bool,
+}
+
+/// What one thread found in its range of a FASTA file.
+struct FastaPart {
+    /// The whitespace from the start of the range through its first newline,
+    /// counted until the first delimiter in the range.
+    //
+    // apart from head_rest_ws because only the join can say
+    // what this line is: the end of a header that began in an
+    // earlier range, or sequence
+    head_line_ws: u64,
+
+    /// The whitespace after that line and before the first delimiter.
+    head_rest_ws: u64,
+
+    /// Where each record that starts in the range starts.
+    starts: Vec<u64>,
+
+    /// Where the newline that ends each record's header line is, or the
+    /// file's length for a header that runs to the end.
+    header_ends: Vec<u64>,
+
+    /// The whitespace after each record's header line, as far as the range
+    /// goes.
+    ws: Vec<u64>,
+
+    names: NameBuilder,
+}
+
+/// Where a FASTA scan is in the line structure of its range.
+#[derive(PartialEq)]
+enum Place {
+    /// In the first line of the range, before any delimiter.
+    HeadLine,
+
+    /// Past that line, still before any delimiter.
+    HeadRest,
+
+    /// In the header line of the newest record.
+    Header,
+
+    /// In the sequence of the newest record.
+    Sequence,
+}
+
+/// A scan of one range of a FASTA file, fed a block at a time.
+struct FastaScan {
+    extras: Extras,
+    finder: memmem::Finder<'static>,
+    place: Place,
+
+    /// The byte before the next block.
+    before: u8,
+
+    /// The header line of the newest record, as far as it has been read.
+    header: Vec<u8>,
+    part: FastaPart,
+}
+
+impl FastaScan {
+    /// A scan of a range that follows the byte `before`.
+    fn new(before: u8, extras: Extras) -> FastaScan {
+        FastaScan {
+            extras,
+            finder: memmem::Finder::new(b"\n>"),
+            place: Place::HeadLine,
+            before,
+            header: Vec::new(),
+            part: FastaPart {
+                head_line_ws: 0,
+                head_rest_ws: 0,
+                starts: Vec::new(),
+                header_ends: Vec::new(),
+                ws: Vec::new(),
+                names: NameBuilder::default(),
+            },
+        }
+    }
+
+    /// Scan the next block of the range, which starts at file offset `base`.
+    fn block(&mut self, block: &[u8], base: u64) -> Result<()> {
+        let FastaScan { finder, before, .. } = self;
+
+        // a delimiter on the block's first byte is anchored
+        // by the byte before the block, which the search
+        // below cannot see
+        let first = (*before == b'\n' && block.first() == Some(&b'>')).then_some(0);
+        let delimiters: Vec<usize> = first
+            .into_iter()
+            .chain(finder.find_iter(block).map(|i| i + 1))
+            .collect();
+
+        let mut from = 0;
+        for d in delimiters {
+            self.segment(&block[from..d], base + from as u64)?;
+
+            self.part.starts.push(base + d as u64);
+            self.part.ws.push(0);
+            self.header.clear();
+            self.place = Place::Header;
+            from = d;
+        }
+        self.segment(&block[from..], base + from as u64)?;
+
+        if let Some(&last) = block.last() {
+            self.before = last;
+        }
+
+        Ok(())
+    }
+
+    /// Scan bytes that hold no delimiter past their first byte.
+    fn segment(&mut self, bytes: &[u8], base: u64) -> Result<()> {
+        match self.place {
+            Place::HeadLine => match memchr::memchr(b'\n', bytes) {
+                Some(newline) => {
+                    self.part.head_line_ws += self.whitespace(&bytes[..=newline]);
+                    self.part.head_rest_ws += self.whitespace(&bytes[newline + 1..]);
+                    self.place = Place::HeadRest;
+                }
+                None => self.part.head_line_ws += self.whitespace(bytes),
+            },
+            Place::HeadRest => self.part.head_rest_ws += self.whitespace(bytes),
+            Place::Header => {
+                if self.more_header(bytes, base)? {
+                    let end = *self.part.header_ends.last().expect("the header just ended");
+                    let newline = (end - base) as usize;
+                    let ws = self.whitespace(&bytes[newline + 1..]);
+                    *self.part.ws.last_mut().expect("a header has a record") += ws;
+                }
+            }
+            Place::Sequence => {
+                let ws = self.whitespace(bytes);
+                *self.part.ws.last_mut().expect("a sequence has a record") += ws;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Whether the newest record's header line has not ended yet.
+    fn header_open(&self) -> bool {
+        self.place == Place::Header
+    }
+
+    /// Read more of the newest record's header line from `bytes`, which
+    /// start at file offset `base`. Returns whether the line ended in them.
+    fn more_header(&mut self, bytes: &[u8], base: u64) -> Result<bool> {
+        match memchr::memchr(b'\n', bytes) {
+            Some(newline) => {
+                if self.extras.names {
+                    self.header.extend_from_slice(&bytes[..newline]);
+                }
+                self.end_header(base + newline as u64)?;
+
+                Ok(true)
+            }
+            None => {
+                if self.extras.names {
+                    self.header.extend_from_slice(bytes);
+                }
+
+                Ok(false)
+            }
+        }
+    }
+
+    /// End the newest record's header line at file offset `end`.
+    fn end_header(&mut self, end: u64) -> Result<()> {
+        self.part.header_ends.push(end);
+        if self.extras.names {
+            self.part
+                .names
+                .push(crate::seq::fasta::name_of(&self.header))?;
+        }
+        self.place = Place::Sequence;
+
+        Ok(())
+    }
+
+    /// The ASCII whitespace in `bytes`, or 0 when no lengths are wanted.
+    fn whitespace(&self, bytes: &[u8]) -> u64 {
+        if !self.extras.lengths {
+            return 0;
+        }
+
+        // counted in blocks with a byte-wide accumulator,
+        // which is what lets this vectorise, as in
+        // fasta::len_of
+        bytes
+            .chunks(u8::MAX as usize)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .fold(0u8, |n, &b| n + u8::from(b.is_ascii_whitespace())) as u64
+            })
+            .sum()
+    }
+}
+
+/// Scan `range` of `file`, which is `total` bytes long, `chunk` bytes at a
+/// time.
+#[cfg(any(unix, windows))]
+fn fasta_part_of_file(
+    file: &File,
+    range: Range<u64>,
+    total: u64,
+    chunk: usize,
+    extras: Extras,
+) -> Result<FastaPart> {
+    let before = match range.start {
+        0 => b'\n',
+        start => {
+            let mut byte = [0u8];
+            crate::pread::read_exact_at(file, &mut byte, start - 1)?;
+
+            byte[0]
+        }
+    };
+
+    let mut scan = FastaScan::new(before, extras);
+    let mut buf = vec![0u8; chunk.max(1)];
+    let mut at = range.start;
+    while at < range.end {
+        let len = (buf.len() as u64).min(range.end - at) as usize;
+        crate::pread::read_exact_at(file, &mut buf[..len], at)?;
+        scan.block(&buf[..len], at)?;
+        at += len as u64;
+    }
+
+    // a header line cut by the end of the range is read to
+    // its end here, so the record's name is whole in the
+    // part that holds the record
+    while scan.header_open() {
+        if at >= total {
+            scan.end_header(total)?;
+            break;
+        }
+
+        let len = (buf.len() as u64).min(total - at) as usize;
+        crate::pread::read_exact_at(file, &mut buf[..len], at)?;
+        scan.more_header(&buf[..len], at)?;
+        at += len as u64;
+    }
+
+    Ok(scan.part)
+}
+
+/// Scan `range` of `bytes` in place, `block` bytes at a time.
+#[cfg(any(feature = "mmap", test))]
+fn fasta_part_of_bytes(
+    bytes: &[u8],
+    range: Range<usize>,
+    block: usize,
+    extras: Extras,
+) -> Result<FastaPart> {
+    let before = match range.start {
+        0 => b'\n',
+        start => bytes[start - 1],
+    };
+
+    let mut scan = FastaScan::new(before, extras);
+    let mut at = range.start;
+    for part in bytes[range.clone()].chunks(block.max(1)) {
+        scan.block(part, at as u64)?;
+        at += part.len();
+    }
+
+    // as in fasta_part_of_file
+    if scan.header_open() && !scan.more_header(&bytes[range.end..], range.end as u64)? {
+        scan.end_header(bytes.len() as u64)?;
+    }
+
+    Ok(scan.part)
+}
+
+/// What a FASTA scan found in a whole file.
+struct FastaFound {
+    offsets: Vec<Offset>,
+    names: Option<Names>,
+    lengths: Option<Vec<u64>>,
+}
+
+/// Join the parts of a FASTA scan, which are in file order, each with where
+/// its range starts.
+fn join_fasta(parts: Vec<(u64, FastaPart)>, total: u64, extras: Extras) -> Result<FastaFound> {
+    let records = parts.iter().map(|(_, part)| part.starts.len()).sum();
+    let mut starts = Vec::with_capacity(records);
+    let mut header_ends: Vec<u64> = Vec::with_capacity(records);
+    let mut ws: Vec<u64> = Vec::with_capacity(records);
+    let mut names = NameBuilder::with_capacity(if extras.names { records } else { 0 });
+
+    for (range_start, part) in parts {
+        // the bytes before a range's first delimiter belong
+        // to the last record of the ranges before it. its
+        // header line ran into this range only if it ended
+        // at or after the range's start, and then the
+        // range's first line is that header's end
+        if let (Some(last), Some(&header_end)) = (ws.last_mut(), header_ends.last()) {
+            *last += part.head_rest_ws;
+            if header_end < range_start {
+                *last += part.head_line_ws;
+            }
+        }
+
+        starts.extend(part.starts);
+        header_ends.extend(part.header_ends);
+        ws.extend(part.ws);
+        if extras.names {
+            names.append(part.names)?;
+        }
+    }
+
+    let end_of = |n: usize| starts.get(n + 1).copied().unwrap_or(total);
+    let offsets = (0..starts.len())
+        .map(|n| Offset {
+            start: starts[n],
+            n_bytes: (end_of(n) - starts[n]) as usize,
+        })
+        .collect();
+
+    // a record's sequence is every byte after its header
+    // line that is not whitespace, which is what
+    // fasta::len_of counts
+    let lengths = extras.lengths.then(|| {
+        (0..starts.len())
+            .map(|n| {
+                let end = end_of(n);
+
+                end - (header_ends[n] + 1).min(end) - ws[n]
+            })
+            .collect()
+    });
+
+    Ok(FastaFound {
+        offsets,
+        names: extras.names.then(|| names.finish()),
+        lengths,
+    })
+}
+
+/// Scan a FASTA `file` in ranges of `range_len` bytes on up to `threads`
+/// threads.
+#[cfg(any(unix, windows))]
+fn fasta_found_in_file(
+    file: &File,
+    range_len: u64,
+    chunk: usize,
+    threads: usize,
+    extras: Extras,
+) -> Result<FastaFound> {
+    let total = file.metadata()?.len();
+    let ranges = total.div_ceil(range_len) as usize;
+    let parts = crate::threads::run(ranges, threads, |n| {
+        let range = nth_range(n, range_len, total);
+        let start = range.start;
+
+        Ok((
+            start,
+            fasta_part_of_file(file, range, total, chunk, extras)?,
+        ))
+    })?;
+
+    join_fasta(parts, total, extras)
+}
+
+/// Scan FASTA `bytes` in ranges of `range_len` bytes on up to `threads`
+/// threads.
+#[cfg(any(feature = "mmap", test))]
+fn fasta_found_in_bytes(
+    bytes: &[u8],
+    range_len: u64,
+    block: usize,
+    threads: usize,
+    extras: Extras,
+) -> Result<FastaFound> {
+    let total = bytes.len() as u64;
+    let ranges = total.div_ceil(range_len) as usize;
+    let parts = crate::threads::run(ranges, threads, |n| {
+        let range = nth_range(n, range_len, total);
+        let part = fasta_part_of_bytes(
+            bytes,
+            range.start as usize..range.end as usize,
+            block,
+            extras,
+        )?;
+
+        Ok((range.start, part))
+    })?;
+
+    join_fasta(parts, total, extras)
 }
 
 /// Index every record of `file` as `format` on up to `threads` threads.
@@ -3265,6 +3758,19 @@ pub struct Framed<S: Source = FileSource> {
 
 #[cfg(any(unix, windows))]
 impl Framed<FileSource> {
+    /// A builder for the file at `path`, which is in `format`. Each of its
+    /// methods turns one thing on, and [`open`](FramedBuilder::open) or
+    /// [`map`](FramedBuilder::map) builds the result.
+    pub fn builder(path: impl AsRef<Path>, format: Format) -> FramedBuilder {
+        FramedBuilder {
+            path: path.as_ref().to_path_buf(),
+            format,
+            threads: 1,
+            names: false,
+            lengths: false,
+        }
+    }
+
     /// Index the file at `path` as `format`, parsing none of it.
     pub fn open(path: impl AsRef<Path>, format: Format) -> Result<Self> {
         let source = FileSource::open(path)?;
@@ -3361,6 +3867,147 @@ impl Framed<MmapSource> {
         Ok(Framed {
             source,
             index: Index::new(format, offsets),
+        })
+    }
+}
+
+/// How a [`Framed`] is built, from [`Framed::builder`].
+#[cfg(any(unix, windows))]
+pub struct FramedBuilder {
+    path: PathBuf,
+    format: Format,
+    threads: usize,
+    names: bool,
+    lengths: bool,
+}
+
+#[cfg(any(unix, windows))]
+impl FramedBuilder {
+    /// Scan the file on `threads` threads. Without this, one thread scans it.
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads;
+
+        self
+    }
+
+    /// Record every record's name during the scan, as
+    /// [`Index::build_named`] does.
+    pub fn names(mut self) -> Self {
+        self.names = true;
+
+        self
+    }
+
+    /// Record every record's sequence length during the scan, for
+    /// [`Index::lengths`]. Only FASTA has one.
+    pub fn lengths(mut self) -> Self {
+        self.lengths = true;
+
+        self
+    }
+
+    /// Scan the file with positioned reads.
+    ///
+    /// # Errors
+    ///
+    /// A thread count of 0 is an error. So is asking for lengths in a format
+    /// that has none.
+    pub fn open(self) -> Result<Framed<FileSource>> {
+        self.check()?;
+
+        let source = FileSource::open(&self.path)?;
+        let file = source.file();
+
+        if let Some(extras) = self.fasta_extras() {
+            let total = file.metadata()?.len();
+            let range_len = range_len(total, self.threads);
+            let found = fasta_found_in_file(file, range_len, CHUNK, self.threads, extras)?;
+
+            return Ok(Framed {
+                source,
+                index: Index::of_fasta(found),
+            });
+        }
+
+        let offsets = file_offsets_for(file, self.format, self.threads)?;
+        let mut framed = Framed {
+            source,
+            index: Index::new(self.format, offsets),
+        };
+        if self.names {
+            framed.name_index()?;
+        }
+
+        Ok(framed)
+    }
+
+    /// Map the file and scan the map in place.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    ///
+    /// # Safety
+    ///
+    /// The file must not be modified or truncated while the value is alive;
+    /// see [`MmapSource::open`].
+    #[cfg(feature = "mmap")]
+    pub unsafe fn map(self) -> Result<Framed<MmapSource>> {
+        self.check()?;
+
+        // SAFETY: the caller has promised, through this
+        //         function's own contract, not to modify
+        //         or truncate the file while the value is
+        //         alive
+        let source = unsafe { MmapSource::open(&self.path)? };
+        let bytes = source.bytes();
+
+        if let Some(extras) = self.fasta_extras() {
+            let range_len = range_len(bytes.len() as u64, self.threads);
+            let found = fasta_found_in_bytes(bytes, range_len, BLOCK, self.threads, extras)?;
+
+            return Ok(Framed {
+                source,
+                index: Index::of_fasta(found),
+            });
+        }
+
+        let offsets = bytes_offsets_for(bytes, self.format, self.threads)?;
+        let mut framed = Framed {
+            source,
+            index: Index::new(self.format, offsets),
+        };
+        if self.names {
+            framed.name_index()?;
+        }
+
+        Ok(framed)
+    }
+
+    fn check(&self) -> Result<()> {
+        crate::threads::check(self.threads)?;
+
+        if self.lengths && self.format != Format::Fasta {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "only a FASTA record has a sequence length to record",
+            )
+            .into());
+        }
+
+        Ok(())
+    }
+
+    /// What the FASTA scan records, or `None` when the plain scan does.
+    //
+    // the other formats keep their names inside the record,
+    // so they are named after the scan, a record at a time
+    fn fasta_extras(&self) -> Option<Extras> {
+        let wanted = self.names || self.lengths;
+
+        (self.format == Format::Fasta && wanted).then_some(Extras {
+            names: self.names,
+            lengths: self.lengths,
         })
     }
 }
@@ -3653,6 +4300,261 @@ mod framed_tests {
                 serial.len(),
                 "{threads} threads"
             );
+        }
+
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The names layer of an index held in memory.
+    fn names_of(index: &Index) -> &Option<Names> {
+        let Body::Memory { names, .. } = &index.body else {
+            panic!("an index held in memory");
+        };
+
+        names
+    }
+
+    /// What one serial pass says a FASTA scan of `bytes` should find: the
+    /// offsets, each record's `len_of`, and the names `build_named` records.
+    fn fasta_expected(bytes: &[u8]) -> (Vec<Offset>, Vec<u64>, Option<Names>) {
+        let named = Index::build_named(bytes, Format::Fasta).unwrap();
+        let offsets = named.offsets().unwrap().to_vec();
+        let lengths = offsets
+            .iter()
+            .map(|o| crate::seq::fasta::len_of(&bytes[o.start as usize..][..o.n_bytes]) as u64)
+            .collect();
+
+        (offsets, lengths, names_of(&named).clone())
+    }
+
+    /// A FASTA-like input with whitespace inside its header lines and its
+    /// sequence, so a header's spaces must not be counted as sequence.
+    fn spaced_soup(seed: u64, len: usize) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"\n\n>> \t\rACGT";
+
+        let mut x = seed | 1;
+        (0..len)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                ALPHABET[(x >> 33) as usize % ALPHABET.len()]
+            })
+            .collect()
+    }
+
+    const BOTH: Extras = Extras {
+        names: true,
+        lengths: true,
+    };
+
+    #[test]
+    fn a_fasta_scan_in_ranges_of_any_length_names_and_measures_as_one_pass_does() {
+        for seed in 1..=60u64 {
+            let input = spaced_soup(seed, seed as usize * 7 % 300);
+            let (offsets, lengths, names) = fasta_expected(&input);
+
+            for range_len in 1..=input.len().max(1) as u64 {
+                for block in [1, 3, 64] {
+                    let found = fasta_found_in_bytes(&input, range_len, block, 1, BOTH).unwrap();
+                    let what = format!(
+                        "seed {seed}, range length {range_len}, block {block}, input {:?}",
+                        String::from_utf8_lossy(&input)
+                    );
+
+                    assert_eq!(found.offsets, offsets, "{what}");
+                    assert_eq!(found.lengths.as_deref(), Some(&lengths[..]), "{what}");
+                    assert_eq!(found.names, names, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_fasta_file_scanned_in_ranges_names_and_measures_as_one_pass_does() {
+        for path in [fixture!("proteins.fa"), fixture!("proteins_extra.fa")] {
+            let file = File::open(path).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let (offsets, lengths, names) = fasta_expected(&bytes);
+
+            for range_len in 1..=bytes.len() as u64 {
+                let found = fasta_found_in_file(&file, range_len, 64, 1, BOTH).unwrap();
+
+                assert_eq!(found.offsets, offsets, "{path} at {range_len}");
+                assert_eq!(
+                    found.lengths.as_deref(),
+                    Some(&lengths[..]),
+                    "{path} at {range_len}"
+                );
+                assert_eq!(found.names, names, "{path} at {range_len}");
+            }
+
+            // the sweep above runs every range on the calling
+            // thread; these give four threads many ranges each
+            for range_len in [1, 7, 100, 1000] {
+                let found = fasta_found_in_file(&file, range_len, 64, 4, BOTH).unwrap();
+
+                assert_eq!(found.offsets, offsets, "{path} on 4 threads");
+                assert_eq!(found.lengths.as_deref(), Some(&lengths[..]), "{path}");
+                assert_eq!(found.names, names, "{path} on 4 threads");
+            }
+        }
+    }
+
+    #[test]
+    fn a_builder_with_nothing_asked_builds_what_open_builds() {
+        for (path, format) in FIXTURES {
+            let opened = Framed::open(path, format).unwrap();
+
+            for threads in 1..=4 {
+                let built = Framed::builder(path, format)
+                    .threads(threads)
+                    .open()
+                    .unwrap();
+
+                assert_eq!(built.index().offsets(), opened.index().offsets(), "{path}");
+                assert!(!built.index().has_names(), "{path}");
+                assert!(!built.index().has_lengths(), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_builder_asked_for_names_records_what_a_named_build_records() {
+        for (path, format) in FIXTURES {
+            let named = Index::build_named(File::open(path).unwrap(), format).unwrap();
+
+            for threads in 1..=4 {
+                let built = Framed::builder(path, format)
+                    .threads(threads)
+                    .names()
+                    .open()
+                    .unwrap();
+
+                assert_eq!(built.index().offsets(), named.offsets(), "{path}");
+                assert_eq!(names_of(built.index()), names_of(&named), "{path}");
+                assert!(!built.index().has_lengths(), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_builder_asked_for_lengths_records_the_length_of_each_parsed_sequence() {
+        use crate::parse::Parse;
+        use crate::seq::fasta::FastaParser;
+
+        let path = fixture!("proteins.fa");
+
+        for threads in 1..=4 {
+            let built = Framed::builder(path, Format::Fasta)
+                .threads(threads)
+                .lengths()
+                .open()
+                .unwrap();
+            let lengths = built.index().lengths().unwrap();
+
+            assert_eq!(lengths.len(), built.len());
+            assert!(!built.index().has_names());
+            for (n, &length) in lengths.iter().enumerate() {
+                let record = FastaParser::parse(&built.record(n).unwrap().unwrap()).unwrap();
+
+                assert_eq!(length, record.seq.len() as u64, "record {n}");
+                assert_eq!(built.index().length(n), Some(length), "record {n}");
+            }
+            assert_eq!(built.index().length(lengths.len()), None);
+        }
+    }
+
+    #[test]
+    fn a_builder_refuses_lengths_for_a_format_without_them() {
+        for (path, format) in [FIXTURES[1], FIXTURES[2]] {
+            assert!(
+                Framed::builder(path, format).lengths().open().is_err(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_builder_refuses_zero_threads() {
+        let (path, format) = FIXTURES[0];
+
+        assert!(Framed::builder(path, format).threads(0).open().is_err());
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn a_builder_maps_to_the_index_it_opens_to() {
+        for (path, format) in FIXTURES {
+            for threads in 1..=4 {
+                let builder = || {
+                    let builder = Framed::builder(path, format).threads(threads).names();
+
+                    if format == Format::Fasta {
+                        builder.lengths()
+                    } else {
+                        builder
+                    }
+                };
+                let opened = builder().open().unwrap();
+                let mapped = unsafe { builder().map() }.unwrap();
+
+                assert_eq!(mapped.index().offsets(), opened.index().offsets(), "{path}");
+                assert_eq!(mapped.index().lengths(), opened.index().lengths(), "{path}");
+                assert_eq!(names_of(mapped.index()), names_of(opened.index()), "{path}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_of_several_reads_is_named_and_measured_the_same_on_several_threads() {
+        // long enough for four ranges of the size the builder
+        // really uses, with a header line of spaces so that a
+        // cut inside one is likely
+        let record = b">seq some words in a header line\nACDEFGHIKLMNPQRSTVWY\nACDEF GHIK\n";
+        let bytes = record.repeat(3 * CHUNK / record.len() + 1);
+        let path = std::env::temp_dir().join(format!("libsail-builder-{}.fa", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (offsets, lengths, names) = fasta_expected(&bytes);
+        for threads in 1..=4 {
+            let built = Framed::builder(&path, Format::Fasta)
+                .threads(threads)
+                .names()
+                .lengths()
+                .open()
+                .unwrap();
+
+            assert_eq!(
+                built.index().offsets(),
+                Some(&offsets[..]),
+                "{threads} threads"
+            );
+            assert_eq!(
+                built.index().lengths(),
+                Some(&lengths[..]),
+                "{threads} threads"
+            );
+            assert_eq!(names_of(built.index()), &names, "{threads} threads");
+
+            #[cfg(feature = "mmap")]
+            {
+                let mapped = unsafe {
+                    Framed::builder(&path, Format::Fasta)
+                        .threads(threads)
+                        .names()
+                        .lengths()
+                        .map()
+                }
+                .unwrap();
+
+                assert_eq!(
+                    mapped.index().lengths(),
+                    Some(&lengths[..]),
+                    "{threads} threads"
+                );
+                assert_eq!(names_of(mapped.index()), &names, "{threads} threads");
+            }
         }
 
         std::fs::remove_file(&path).unwrap();
