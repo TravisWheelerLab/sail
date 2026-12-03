@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
+use std::mem::MaybeUninit;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -748,23 +749,6 @@ impl NameBuilder {
 
         self.spans.push(Some(Span::new(start, name.len() as u32)));
         self.blob.extend_from_slice(name);
-
-        Ok(())
-    }
-
-    /// Add every name of `next`, whose records follow this builder's.
-    fn append(&mut self, next: NameBuilder) -> Result<()> {
-        let base = self.blob.len() as u64;
-        if base + next.blob.len() as u64 > MAX_BLOB {
-            bail_parse!("record names past {MAX_BLOB} bytes exceed what an index holds")
-        }
-
-        self.blob.extend_from_slice(&next.blob);
-        self.spans.extend(
-            next.spans
-                .into_iter()
-                .map(|span| span.map(|s| Span::new(base + s.start(), s.len()))),
-        );
 
         Ok(())
     }
@@ -2507,61 +2491,162 @@ struct FastaFound {
     lengths: Option<Vec<u64>>,
 }
 
-/// Join the parts of a FASTA scan, which are in file order, each with where
-/// its range starts.
-fn join_fasta(parts: Vec<(u64, FastaPart)>, total: u64, extras: Extras) -> Result<FastaFound> {
-    let records = parts.iter().map(|(_, part)| part.starts.len()).sum();
-    let mut starts = Vec::with_capacity(records);
-    let mut header_ends: Vec<u64> = Vec::with_capacity(records);
-    let mut ws: Vec<u64> = Vec::with_capacity(records);
-    let mut names = NameBuilder::with_capacity(if extras.names { records } else { 0 });
+/// One part of a FASTA scan, with where its results go in the whole file's.
+struct FastaJoin<'a> {
+    part: FastaPart,
 
-    for (range_start, part) in parts {
-        // the bytes before a range's first delimiter belong
-        // to the last record of the ranges before it. its
-        // header line ran into this range only if it ended
-        // at or after the range's start, and then the
-        // range's first line is that header's end
-        if let (Some(last), Some(&header_end)) = (ws.last_mut(), header_ends.last()) {
-            *last += part.head_rest_ws;
-            if header_end < range_start {
-                *last += part.head_line_ws;
+    /// Where the record after this part's last one starts, or the file's
+    /// length.
+    next_start: u64,
+
+    /// Where this part's names start in the whole file's.
+    blob_base: u64,
+
+    offsets: &'a mut [MaybeUninit<Offset>],
+    lengths: &'a mut [u64],
+    blob: &'a mut [u8],
+    spans: &'a mut [Option<Span>],
+}
+
+impl FastaJoin<'_> {
+    /// Write this part's records into their places.
+    fn write(self) {
+        let FastaJoin {
+            part,
+            next_start,
+            blob_base,
+            offsets,
+            lengths,
+            blob,
+            spans,
+        } = self;
+
+        for (n, &start) in part.starts.iter().enumerate() {
+            let end = part.starts.get(n + 1).copied().unwrap_or(next_start);
+
+            offsets[n].write(Offset {
+                start,
+                n_bytes: (end - start) as usize,
+            });
+
+            // a record's sequence is every byte after its
+            // header line that is not whitespace, which is
+            // what fasta::len_of counts
+            if let Some(length) = lengths.get_mut(n) {
+                *length = end - (part.header_ends[n] + 1).min(end) - part.ws[n];
             }
         }
 
-        starts.extend(part.starts);
-        header_ends.extend(part.header_ends);
-        ws.extend(part.ws);
-        if extras.names {
-            names.append(part.names)?;
+        blob.copy_from_slice(&part.names.blob);
+        for (to, span) in spans.iter_mut().zip(part.names.spans) {
+            *to = span.map(|s| Span::new(blob_base + s.start(), s.len()));
+        }
+    }
+}
+
+/// Join the parts of a FASTA scan, which are in file order, each with where
+/// its range starts, on up to `threads` threads.
+fn join_fasta(
+    mut parts: Vec<(u64, FastaPart)>,
+    total: u64,
+    threads: usize,
+    extras: Extras,
+) -> Result<FastaFound> {
+    // the bytes before a range's first delimiter belong to
+    // the last record of the ranges before it. its header
+    // line ran into this range only if it ended at or after
+    // the range's start, and then the range's first line is
+    // that header's end
+    let mut owner: Option<usize> = None;
+    for k in 0..parts.len() {
+        if let Some(j) = owner {
+            let (range_start, line, rest) =
+                (parts[k].0, parts[k].1.head_line_ws, parts[k].1.head_rest_ws);
+            let last = &mut parts[j].1;
+            let header_end = *last.header_ends.last().expect("the owner holds a record");
+            let in_header = header_end >= range_start;
+
+            *last.ws.last_mut().expect("the owner holds a record") +=
+                rest + if in_header { 0 } else { line };
+        }
+        if !parts[k].1.starts.is_empty() {
+            owner = Some(k);
         }
     }
 
-    let end_of = |n: usize| starts.get(n + 1).copied().unwrap_or(total);
-    let offsets = (0..starts.len())
-        .map(|n| Offset {
-            start: starts[n],
-            n_bytes: (end_of(n) - starts[n]) as usize,
-        })
-        .collect();
+    let mut next_starts = vec![total; parts.len()];
+    let mut next_start = total;
+    for (k, (_, part)) in parts.iter().enumerate().rev() {
+        next_starts[k] = next_start;
+        if let Some(&first) = part.starts.first() {
+            next_start = first;
+        }
+    }
 
-    // a record's sequence is every byte after its header
-    // line that is not whitespace, which is what
-    // fasta::len_of counts
-    let lengths = extras.lengths.then(|| {
-        (0..starts.len())
-            .map(|n| {
-                let end = end_of(n);
+    let records: usize = parts.iter().map(|(_, part)| part.starts.len()).sum();
+    let named: usize = parts.iter().map(|(_, part)| part.names.spans.len()).sum();
+    let blob_len: usize = parts.iter().map(|(_, part)| part.names.blob.len()).sum();
+    if blob_len as u64 > MAX_BLOB {
+        bail_parse!("record names past {MAX_BLOB} bytes exceed what an index holds")
+    }
 
-                end - (header_ends[n] + 1).min(end) - ws[n]
-            })
-            .collect()
+    // each list is cut into one piece for each part, and the
+    // parts fill their pieces on several threads. the zeroed
+    // lists come from the allocator untouched, so the thread
+    // that fills a piece is the first to touch its pages
+    let mut offsets: Vec<Offset> = Vec::with_capacity(records);
+    let mut lengths = vec![0u64; if extras.lengths { records } else { 0 }];
+    let mut blob = vec![0u8; blob_len];
+    let mut spans: Vec<Option<Span>> = vec![None; named];
+
+    let mut joins = Vec::with_capacity(parts.len());
+    let mut offsets_left = &mut offsets.spare_capacity_mut()[..records];
+    let mut lengths_left = lengths.as_mut_slice();
+    let mut blob_left = blob.as_mut_slice();
+    let mut spans_left = spans.as_mut_slice();
+    let mut blob_base = 0u64;
+    for ((_, part), next_start) in parts.into_iter().zip(next_starts) {
+        let count = part.starts.len();
+        let (offsets, rest) = offsets_left.split_at_mut(count);
+        offsets_left = rest;
+        let (lengths, rest) = lengths_left.split_at_mut(if extras.lengths { count } else { 0 });
+        lengths_left = rest;
+        let (blob, rest) = blob_left.split_at_mut(part.names.blob.len());
+        blob_left = rest;
+        let (spans, rest) = spans_left.split_at_mut(part.names.spans.len());
+        spans_left = rest;
+
+        let names_len = part.names.blob.len() as u64;
+        joins.push(FastaJoin {
+            part,
+            next_start,
+            blob_base,
+            offsets,
+            lengths,
+            blob,
+            spans,
+        });
+        blob_base += names_len;
+    }
+
+    crate::threads::run_each(joins, threads, FastaJoin::write);
+
+    // SAFETY: the first `records` slots of the capacity were
+    //         cut into one piece for each part, each as long
+    //         as the part's `starts`, and `write` puts an
+    //         Offset in every slot of its piece
+    unsafe { offsets.set_len(records) };
+
+    let names = extras.names.then(|| Names {
+        blob,
+        spans,
+        by_name: OnceLock::new(),
     });
 
     Ok(FastaFound {
         offsets,
-        names: extras.names.then(|| names.finish()),
-        lengths,
+        names,
+        lengths: extras.lengths.then_some(lengths),
     })
 }
 
@@ -2587,7 +2672,7 @@ fn fasta_found_in_file(
         ))
     })?;
 
-    join_fasta(parts, total, extras)
+    join_fasta(parts, total, threads, extras)
 }
 
 /// Scan FASTA `bytes` in ranges of `range_len` bytes on up to `threads`
@@ -2614,7 +2699,7 @@ fn fasta_found_in_bytes(
         Ok((range.start, part))
     })?;
 
-    join_fasta(parts, total, extras)
+    join_fasta(parts, total, threads, extras)
 }
 
 /// Index every record of `file` as `format` on up to `threads` threads.

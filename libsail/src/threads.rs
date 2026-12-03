@@ -3,6 +3,7 @@
 //! Every threaded operation in the crate cuts its work into numbered jobs and
 //! hands them to [`run`], so this is the one place a thread is started.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
@@ -89,6 +90,28 @@ where
     Ok(done.into_iter().map(|(_, result)| result).collect())
 }
 
+/// Run `job` on every item, on up to `threads` threads.
+pub(crate) fn run_each<I, F>(items: Vec<I>, threads: usize, job: F)
+where
+    I: Send,
+    F: Fn(I) + Sync,
+{
+    // run hands a job its number, so each item waits in a
+    // slot for the job of that number to take it
+    let slots: Vec<Mutex<Option<I>>> = items.into_iter().map(|i| Mutex::new(Some(i))).collect();
+
+    run(slots.len(), threads, |n| {
+        let item = slots[n]
+            .lock()
+            .expect("no job panics holding a slot")
+            .take();
+        job(item.expect("run gives each number to one job"));
+
+        Ok(())
+    })
+    .expect("no job returns an error");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,6 +150,18 @@ mod tests {
                 "job 3",
                 "{threads} threads"
             );
+        }
+    }
+
+    #[test]
+    fn every_item_is_handed_to_one_job() {
+        for threads in 1..=4 {
+            let mut out = vec![0usize; 50];
+            let items: Vec<(usize, &mut usize)> = out.iter_mut().enumerate().collect();
+
+            run_each(items, threads, |(n, slot)| *slot = n + 1);
+
+            assert_eq!(out, (1..=50).collect::<Vec<_>>(), "{threads} threads");
         }
     }
 
