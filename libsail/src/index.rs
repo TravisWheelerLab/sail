@@ -1065,7 +1065,7 @@ impl Index {
 
     /// Write this index to `path`, stamped with `data`'s length and
     /// modification time so [`is_current`] can tell it apart from a file that
-    /// has since changed.
+    /// has since changed. The lengths a builder recorded are not saved.
     pub fn write(&self, path: &Path, data: &Path) -> Result<()> {
         let metadata = std::fs::metadata(data)?;
 
@@ -4058,6 +4058,8 @@ pub enum Piece<'a> {
     Whole {
         /// The record's number in the file.
         record: usize,
+
+        /// The record's bytes.
         bytes: &'a [u8],
     },
 
@@ -4071,6 +4073,8 @@ pub enum Piece<'a> {
 
         /// Whether this is the record's final part.
         last: bool,
+
+        /// The bytes of this part.
         bytes: &'a [u8],
     },
 }
