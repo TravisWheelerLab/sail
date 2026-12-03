@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T22:54:11.214314269Z",
   "defer_until": null,
   "created_at": "2026-12-03T22:32:17.988646837Z",
-  "updated_at": "2026-12-03T22:39:11.214314269Z",
+  "updated_at": "2026-12-03T22:48:56.107897708Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "afbbfbb8",
+      "at": "2026-12-03T22:48:56.107896808Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "Board numbers before and after the rewrite, minimum of 5 runs, 4 threads, under `taskset -c 0-3`. The old numbers come from 16b6bc4 built in a worktree. Old and new ran one after the other for each benchmark.\n\nThe bespoke reader got faster on both inputs in both modes: 122.22 to 109.63 ms on long warm, 212.49 to 197.64 ms on short warm. `sample` on disk went from 236.66 to 212.98 ms cold, from a single set of runs. Nobody looked into either gap.\n\n| benchmark | input | implementation | warm old | warm new | cold old | cold new |\n|---|---|---|---|---|---|---|\n| read-against-bespoke | short | bespoke reader | 212.49 ms | 197.64 ms | 271.65 ms | 263.78 ms |\n| read-against-bespoke | short | bespoke on Framed | 203.71 ms | 203.29 ms | 272.00 ms | 278.44 ms |\n| read-against-bespoke | long | bespoke reader | 122.22 ms | 109.63 ms | 168.89 ms | 161.30 ms |\n| read-against-bespoke | long | bespoke on Framed | 98.57 ms | 98.72 ms | 148.50 ms | 148.89 ms |\n| block-reader-against-map | short | Framed, mapped | 190.12 ms | 191.79 ms | 262.94 ms | 264.81 ms |\n| block-reader-against-map | short | Framed, block reader | 202.09 ms | 203.75 ms | 279.91 ms | 273.72 ms |\n| block-reader-against-map | long | Framed, mapped | 101.14 ms | 96.05 ms | 143.55 ms | 143.56 ms |\n| block-reader-against-map | long | Framed, block reader | 99.89 ms | 99.52 ms | 152.41 ms | 152.76 ms |\n| load-against-open | short | FramedBuilder::open | 204.12 ms | 205.54 ms | 282.11 ms | 277.67 ms |\n| load-against-open | short | FramedBuilder::load | 222.18 ms | 223.39 ms | 287.09 ms | 293.21 ms |\n| load-against-open | long | FramedBuilder::open | 101.13 ms | 100.52 ms | 150.36 ms | 151.41 ms |\n| load-against-open | long | FramedBuilder::load | 131.50 ms | 131.14 ms | 193.75 ms | 194.41 ms |\n| sample | short | in memory | 813.89 ms | 815.00 ms | 961.36 ms | 958.88 ms |\n| sample | short | on disk | 123.16 ms | 123.83 ms | 236.66 ms | 212.98 ms |\n| order | short | scattered | 5628.43 ms | 5645.31 ms | 5725.87 ms | 5724.55 ms |\n| order | short | in order | 265.24 ms | 263.10 ms | 362.71 ms | 357.52 ms |\n| mmap | short | pread | 484.84 ms | 477.70 ms | 594.12 ms | 597.87 ms |\n| mmap | short | mmap | 403.83 ms | 403.27 ms | 533.16 ms | 529.13 ms |\n\n`read check` passed on `bench.fa` and `long.fa` before and after. A sweep of every subcommand of `read`, `sample`, `mmap` and `order` gave the same stdout, stderr and exit code from the old and the new binary. The sweep covered the two fixtures and small files with CRLF lines, a header longer than a chunk, empty names and a last record with no sequence.\n\n`frame`, `index` and `open` already had one function for each implementation and did not change. The sweep found that the two `order` implementations read different records. That is sail-40e524.",
+      "commit": "8b369c7",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "e7297c3",
