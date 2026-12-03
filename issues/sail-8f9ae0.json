@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T04:42:45.981416965Z",
   "defer_until": null,
   "created_at": "2026-12-03T04:27:45.972314148Z",
-  "updated_at": "2026-12-03T04:27:45.981416965Z",
+  "updated_at": "2026-12-03T04:29:00.665390057Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "10ebcb76",
+      "at": "2026-12-03T04:29:00.665389237Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Result, at 9801344 with the spike on top, on an AMD Ryzen 7 9800X3D with a warm cache. Each cell is the candidate over the bespoke reader, as the minimum of 5 runs.\n\n| input | threads | before | with the spike |\n|---|---|---|---|\n| short | 4 | 0.83x | 0.86x |\n| short | 8 | 1.02x | 1.00x |\n| long | 4 | 0.91x | 0.80x |\n| long | 8 | 1.21x | 1.04x |\n\n`read check` passed on both fixtures at both thread counts.\n\nOn long records the answer is yes. One pass that frames, counts and names took 32 ms at 8 threads, where framing and counting apart took 41 ms. It did not reach the 19 ms of a bare pass, because the merged pass does more work on each byte.\n\nOn short records nothing changed. The merged pass took 45 ms at 8 threads against 58 ms for the two passes. The candidate then spent 13 ms turning the names into one `String` each, which the old counting pass did as it went. Joining the threads' results on one thread took 12 ms of the 45 ms. That join copies the offsets, the lengths, the name bytes and the name positions of 2.66 M records.\n\nThe spike gives each thread the records that start in its range and lets it read past the end of the range to finish the last one. One thread therefore counts each record alone. A real design has to add up the parts of a record that spans two ranges. The spike built no sorted table of names.\n\nThe spike is not committed. Its code is in `tmp-claude/2026-12-02-lengths-spike/`, which is not in the repository.",
+      "commit": "9801344",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "9801344",
