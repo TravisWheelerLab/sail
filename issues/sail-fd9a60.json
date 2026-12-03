@@ -17,11 +17,20 @@
   "lease_expires": "2026-12-03T09:34:13.361034222Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.889898806Z",
-  "updated_at": "2026-12-03T09:19:13.361034222Z",
+  "updated_at": "2026-12-03T09:19:24.095012611Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "577ec541",
+      "at": "2026-12-03T09:19:24.095011951Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "Decisions taken while implementing this, unattended, for review.\n\n- The terminal method is `FramedBuilder::load`, as proposed. `read` was the other candidate, and it lost because `FramedBuilder::open` already reads the file through `FileSource`. `load` says the whole file comes into memory.\n- The source is `MemSource`. It owns a `Vec<u8>` and has `bytes()`, as `MmapSource` does. Its only constructor is crate-private, so `load` is the one way to build one today. `MmapSource` and `MemSource` now share one checked-slice helper and the `short()` error in `source.rs`.\n- To reuse `FramedBuilder::index`, the function that makes a `Window` now takes the range the window will scan: `Fn(Range<u64>) -> W` in place of `Fn() -> W`. `FileWindow` and `SliceWindow` ignore it. `load` cuts the zeroed `Vec` into one piece for each range, using the same `range_len` that `index` uses, and `LoadWindow::take` hands range n piece n.\n- `LoadWindow` reads its range into its piece in reads of `CHUNK` (1 MiB), each just before the scan reaches those bytes. That is the read size `open` uses, so the first pass of `load` differs from `open` in where the bytes land. A window that reaches outside the range is read from the file into a buffer, the way `FileWindow` reads every window.\n- `Window::positions` now takes `&mut self`, so `LoadWindow` can fill its piece during the plain scan that runs when neither `names` nor `lengths` is asked.\n\n## Open\n\n- A `MemSource` built from bytes the caller already holds, owned or borrowed, is not done. Whether that is one type or two is still the question in this issue's body. A pipe or stdin read into a `MemSource` waits on the same answer.",
+      "commit": "e4f4206",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
