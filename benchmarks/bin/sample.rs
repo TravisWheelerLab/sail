@@ -16,13 +16,12 @@
 //!         asked for, so a sparse sample is faster and lighter on disk. See
 //!         CLAUDE.md for where the crossover sits.
 
-use std::borrow::Borrow;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
 use libsail::collection::{Indexable, Iterable};
-use libsail::seq::fasta::{Fasta, FastaRecord, IndexedFasta};
+use libsail::seq::fasta::{Fasta, IndexedFasta};
 
 /// Records drawn, enough that the `get`s dominate `sample`'s pass over the
 /// indices.
@@ -44,14 +43,8 @@ fn main() -> ExitCode {
     // std's boxed error rather than anyhow: this binary's
     // whole cost is measured, so its deps stay at libsail
     let line: Result<String, Box<dyn std::error::Error>> = match sub.as_str() {
-        "reference" => Fasta::open(path)
-            .map_err(Into::into)
-            .and_then(draw)
-            .map(|n| format!("records={n}")),
-        "run" => IndexedFasta::open(path)
-            .map_err(Into::into)
-            .and_then(draw)
-            .map(|n| format!("records={n}")),
+        "reference" => in_memory(path).map(|n| format!("records={n}")),
+        "run" => on_disk(path).map(|n| format!("records={n}")),
         other => {
             eprintln!("unknown subcommand {other:?}");
             return ExitCode::FAILURE;
@@ -72,11 +65,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Sample [`SAMPLE`] records, walk them, and report how many the collection held.
-fn draw<C>(c: C) -> Result<usize, Box<dyn std::error::Error>>
-where
-    C: Indexable<Record = FastaRecord>,
-{
+/// Open the file with Fasta, sample [`SAMPLE`] records, walk them, and report
+/// how many the collection held.
+fn in_memory(path: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let c = Fasta::open(path)?;
+
     // the count the checks below are written against: a
     // draw that came back empty would otherwise land in the
     // table as a very fast run
@@ -95,10 +88,43 @@ where
     }
 
     // the line that does the work: sample only chose
-    // indices, so every get happens here. borrow() because
-    // C is generic: Fasta lends a record and IndexedFasta
-    // owns one, and this has to read the same for both
-    let residues: u64 = drawn.iter().map(|r| r.borrow().len() as u64).sum();
+    // indices, so every get happens here
+    let residues: u64 = drawn.iter().map(|r| r.len() as u64).sum();
+
+    // every record has at least one residue, so a sum below
+    // the count means the gets came back empty
+    if residues < SAMPLE as u64 {
+        return Err(format!("{SAMPLE} records summed to {residues} residues").into());
+    }
+
+    Ok(total)
+}
+
+/// Open the file with IndexedFasta, sample [`SAMPLE`] records, walk them, and
+/// report how many the collection held.
+fn on_disk(path: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let c = IndexedFasta::open(path)?;
+
+    // the count the checks below are written against: a
+    // draw that came back empty would otherwise land in the
+    // table as a very fast run
+    let total = c.len();
+
+    // sample panics when asked for more than there is, and a
+    // panic mid-measurement is the worse diagnostic
+    if total < SAMPLE {
+        return Err(format!("{total} records, need {SAMPLE} to sample").into());
+    }
+
+    let drawn = c.sample(SAMPLE, SEED);
+
+    if drawn.len() != SAMPLE {
+        return Err(format!("sampled {} records, expected {SAMPLE}", drawn.len()).into());
+    }
+
+    // the line that does the work: sample only chose
+    // indices, so every get happens here
+    let residues: u64 = drawn.iter().map(|r| r.len() as u64).sum();
 
     // every record has at least one residue, so a sum below
     // the count means the gets came back empty
