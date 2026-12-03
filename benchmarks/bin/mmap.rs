@@ -28,13 +28,12 @@
 //! indexing through the `File` instead of the map was measured and moved it
 //! only 1099 -> 890 MB, while costing wall time.
 
-use std::borrow::Borrow;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
 use libsail::collection::{Indexable, Iterable};
-use libsail::seq::fasta::{FastaRecord, IndexedFasta, MmapFasta};
+use libsail::seq::fasta::{IndexedFasta, MmapFasta};
 
 /// Records drawn, ten times what `sample` draws.
 //
@@ -63,18 +62,8 @@ fn main() -> ExitCode {
     // whole cost is measured, so its deps stay at libsail
     // and the mmap crate the run is about
     let line: Result<String, Box<dyn std::error::Error>> = match sub.as_str() {
-        "reference" => IndexedFasta::open(path)
-            .map_err(Into::into)
-            .and_then(draw)
-            .map(|n| format!("records={n}")),
-        // SAFETY: the fixture is written by `synth`, read by
-        // this process alone, and removed only once the run
-        // has exited. a benchmark is one of the few settings
-        // where that contract is plainly met
-        "run" => unsafe { MmapFasta::map(path) }
-            .map_err(Into::into)
-            .and_then(draw)
-            .map(|n| format!("records={n}")),
+        "reference" => pread(path).map(|n| format!("records={n}")),
+        "run" => mmap(path).map(|n| format!("records={n}")),
         other => {
             eprintln!("unknown subcommand {other:?}");
             return ExitCode::FAILURE;
@@ -95,12 +84,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Sample [`SAMPLE`] records, walk them, and report how many the collection
-/// held. Copied from `sample.rs`, since a measured binary is self-contained.
-fn draw<C>(c: C) -> Result<usize, Box<dyn std::error::Error>>
-where
-    C: Indexable<Record = FastaRecord>,
-{
+/// Open the file with IndexedFasta, sample [`SAMPLE`] records, walk them, and
+/// report how many the collection held.
+fn pread(path: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    let c = IndexedFasta::open(path)?;
+
     // the count the checks below are written against: a
     // draw that came back empty would otherwise land in the
     // table as a very fast run
@@ -119,10 +107,47 @@ where
     }
 
     // the line that does the work: sample only chose
-    // indices, so every get happens here. borrow() because
-    // C is generic: Fasta lends a record and IndexedFasta
-    // owns one, and this has to read the same for both
-    let residues: u64 = drawn.iter().map(|r| r.borrow().len() as u64).sum();
+    // indices, so every get happens here
+    let residues: u64 = drawn.iter().map(|r| r.len() as u64).sum();
+
+    // every record has at least one residue, so a sum below
+    // the count means the gets came back empty
+    if residues < SAMPLE as u64 {
+        return Err(format!("{SAMPLE} records summed to {residues} residues").into());
+    }
+
+    Ok(total)
+}
+
+/// Map the file with MmapFasta, sample [`SAMPLE`] records, walk them, and
+/// report how many the collection held.
+fn mmap(path: &Path) -> Result<usize, Box<dyn std::error::Error>> {
+    // SAFETY: the fixture is written by `synth`, read by
+    // this process alone, and removed only once the run
+    // has exited. a benchmark is one of the few settings
+    // where that contract is plainly met
+    let c = unsafe { MmapFasta::map(path) }?;
+
+    // the count the checks below are written against: a
+    // draw that came back empty would otherwise land in the
+    // table as a very fast run
+    let total = c.len();
+
+    // sample panics when asked for more than there is, and a
+    // panic mid-measurement is the worse diagnostic
+    if total < SAMPLE {
+        return Err(format!("{total} records, need {SAMPLE} to sample").into());
+    }
+
+    let drawn = c.sample(SAMPLE, SEED);
+
+    if drawn.len() != SAMPLE {
+        return Err(format!("sampled {} records, expected {SAMPLE}", drawn.len()).into());
+    }
+
+    // the line that does the work: sample only chose
+    // indices, so every get happens here
+    let residues: u64 = drawn.iter().map(|r| r.len() as u64).sum();
 
     // every record has at least one residue, so a sum below
     // the count means the gets came back empty
