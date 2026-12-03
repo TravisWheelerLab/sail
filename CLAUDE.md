@@ -173,6 +173,21 @@ little above the larger of the warm and the cold ratio, so that a regression
 fails the run. A benchmark with a threaded implementation has no limit yet,
 since its ratio moves with the thread count.
 
+**Benchmark and example code.** Each implementation that a benchmark runs is
+one function, and so is each example. A bespoke reference follows this rule as
+much as a candidate on `libsail` does. The function calls `libsail`, the
+standard library and outside crates. It calls no other function written in
+`benchmarks/` or in the example. A closure inside the function counts as part
+of it.
+
+Two implementations that do the same step each write that step out. A reader
+then sees everything an implementation costs in one place. The harness may
+have helper functions. The harness is the following code.
+
+- `main` and argument parsing
+- a subcommand that compares outputs
+- a fixture generator such as `synth`
+
 **Benchmark text.** These rules hold for every sentence in an entry.
 
 - Each sentence has one idea, and a comma never carries a second one.
