@@ -287,24 +287,28 @@ fn benches() -> Vec<Bench> {
         Bench {
             name: "read-against-bespoke",
             bin: "read",
-            check: false,
-            same_work: "Each implementation puts the name and the residues of each record in memory.",
+            check: true,
+            same_work: "Each implementation puts the residues of all the records in one \
+                        buffer. Each implementation also keeps the start and the name of each \
+                        record.",
             reference: Row {
                 name: "bespoke reader",
                 sub: "bespoke",
                 threads: Threads::Many,
             },
             candidate: Row {
-                name: "Fasta::open_threaded",
-                sub: "open-threaded",
+                name: "bespoke on Framed",
+                sub: "framed",
                 threads: Threads::Many,
             },
             against: Against::Bespoke {
-                built: "The reference is a parallel reader written for one purpose. It puts \
-                        all the residues in one buffer. It reads the file in blocks of 1 MiB \
-                        on many threads.",
+                built: "The reference is a parallel reader written for one purpose. It finds \
+                        the records itself. It reads the file in blocks of 1 MiB on many \
+                        threads.",
             },
-            mechanism: "libsail finds each record and then parses it. libsail makes one record in memory for each sequence.",
+            mechanism: "libsail finds each record with Framed::map_threaded. Then the \
+                        candidate counts the residues and takes the name of each record. Then \
+                        the candidate copies the residues into the buffer.",
             cases: &[
                 Case {
                     input: Input::Short,
