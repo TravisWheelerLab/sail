@@ -44,6 +44,18 @@ removing it breaks something the task needs.
 **Read order before memory.** Judge any combinator that selects or reorders
 records first by the order of the reads it causes, then by what it allocates.
 
+**A builder, not a constructor for each combination.** When a type can be built
+with settings that combine, give it a builder with one method for each setting.
+`Framed::builder` has `threads`, `names` and `lengths`. One constructor for each
+combination of those would have been sixteen functions. The plain constructors
+that already exist stay.
+
+**Every format, or ask first.** A scan, an index field and a byte helper are
+each written for every format, over `Delimit`. Every record type has a name and
+a length: a FASTA record's residues, an alignment's columns, a profile's model
+length. Code that serves one format needs Jack's sign-off before it is written.
+A benchmark that reads one format is not a reason to write it.
+
 ## vocabulary
 
 The word "sidecar" is banned from this project: source, comments, tests,
