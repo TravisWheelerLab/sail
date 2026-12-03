@@ -15,7 +15,7 @@
   "lease_expires": "2026-12-03T09:03:07.011412801Z",
   "defer_until": null,
   "created_at": "2026-12-03T08:19:31.597821603Z",
-  "updated_at": "2026-12-03T08:50:03.43469934Z",
+  "updated_at": "2026-12-03T08:54:00.078137001Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
@@ -25,6 +25,14 @@
       "at": "2026-12-03T08:50:03.43469856Z",
       "author": "Jack Roddy/86f5c1aa",
       "text": "Profiled at 16156f9 on an AMD Ryzen 7 9800X3D, with a warm cache and each run pinned to 4 cores. The input was 8 GiB made of eight copies of the `long.fa` fixture, which gives 256 records of 32 MiB. Times are for the whole process, in seconds, from `perf stat`.\n\n| program | threads | wall | kernel | user | page faults |\n|---|---|---|---|---|---|\n| `read bespoke` | 1 | 3.22 | 0.97 | 2.24 | 180 k |\n| `read bespoke` | 4 | 0.98 | 1.66 | 2.18 | 177 k |\n| `read framed-read` | 1 | 2.21 | 1.02 | 1.17 | 213 k |\n| `read framed-read` | 4 | 0.79 | 1.86 | 1.16 | 188 k |\n| `read framed` | 1 | 1.86 | 0.45 | 1.38 | 323 k |\n| `read framed` | 4 | 0.82 | 1.04 | 1.84 | 316 k |\n\n`perf record` put nearly all kernel samples on two symbols. No lock or page-table symbol reached 1%.\n\n- `clear_pages`: the kernel zeroes each fresh page of the output buffer when a thread first writes it. It took 13% of samples in `bespoke`, 19% in `framed-read` and 28% in `framed`.\n- `_copy_to_iter`: the kernel copies page-cache pages into the buffer that `pread` fills. It took 21% in `bespoke` and 29% in `framed-read`. `framed` maps the file and does not pay it.\n\nFrom 1 thread to 4 the work stays the same and the kernel time roughly doubles. We think zeroing and copying are bound by memory bandwidth, so each takes longer when four threads share it. Nobody has checked this with bandwidth counters.\n\nTransparent huge pages are set to `always` on this desktop. With them turned off for the process through `PR_SET_THP_DISABLE`, page faults rose to about 2.1 M in each program. Kernel time rose by 0.3 to 0.5 s and wall time by 22 to 29% in all three. If the server runs with `madvise` or `never`, its runs paid for 4 KiB faults, and that may explain part of its kernel time.\n\nOn 8 GiB of the short-record `bench.fa`, kernel time was a smaller share, at 1.1 to 1.9 s of about 5.5 s of processor time.\n\nSo far neither cost belongs to `libsail`. The zeroing comes with the caller's output buffer whenever that buffer is fresh memory. The copy is the price of positioned reads, and a mapped file avoids it. A caller can call `madvise(MADV_HUGEPAGE)` on its output buffer, which helps only where huge pages are not `always`.",
+      "commit": "16156f9",
+      "branch": "dev"
+    },
+    {
+      "id": "b6fd5174",
+      "at": "2026-12-03T08:54:00.078136221Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "The server has transparent huge pages set to `madvise`, so the runs in the body put the output buffer on 4 KiB pages. Neither program calls `madvise` on its output. On the desktop, turning huge pages off cost 22 to 29% of wall time at 4 threads. Nobody has measured the cost at 16 or 48 threads, where more threads fault on the same address space at once.",
       "commit": "16156f9",
       "branch": "dev"
     }
