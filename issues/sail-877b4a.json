@@ -3,7 +3,7 @@
   "title": "The scan that records names and lengths is generic over formats",
   "body": "`FramedBuilder::names` and `FramedBuilder::lengths`, from sail-7727aa, record each record's name and length while a file is framed. The scan behind them was written for FASTA alone. It searches for `\\n>` itself and does not use the `Delimit` trait, which is how every other scan in `index.rs` learns a format's delimiter. For Stockholm and p7hmm, `names` falls back to `Framed::name_index`, which reads every record again on one thread, and `lengths` is an error.\n\nThat error rests on a claim that only FASTA has a length. The claim is wrong. Each record type already has one.\n\n| format | length | where |\n|---|---|---|\n| FASTA | residues | `FastaRecord::len`, and `fasta::len_of` on raw bytes |\n| Stockholm | alignment columns | `StockholmRecord::width` |\n| p7hmm | model length | `HmmHeader::leng`, and `p7hmm::leng_of` on raw bytes |\n\n## Proposal\n\n- One scan, generic over `Delimit`, records names and lengths for every format in the pass that frames.\n- `lengths` works for all three formats. The error goes.\n- `stockholm::len_of(record)` reads an alignment's width from raw bytes, as `fasta::len_of` and `p7hmm::leng_of` do for their formats. `seq::len_of(format, record)` picks among the three, as `seq::name_of` does for names.\n- The thread whose range holds a record's start measures the whole record, and reads past the end of its range to finish it. Each format supplies how a record is measured as its bytes pass.\n\n## Cost\n\nA record is measured by one thread. The FASTA-only scan added up a long record's parts across threads, and this one does not. Bytes before a range's first record are read twice, once to find where that record starts and once by the thread that owns the record before it.\n\n## Open\n\n- Whether FASTA should keep a way to share one long record among threads. The measurements after the build decide.",
   "type": "feature",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 1,
   "labels": [
     "libsail"
@@ -12,13 +12,13 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/a50dbc87",
-  "lease_expires": "2026-12-03T08:18:12.185152687Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T08:03:12.175890127Z",
-  "updated_at": "2026-12-03T08:06:55.146595634Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T08:16:16.998632102Z",
+  "closed_at": "2026-12-03T08:16:16.998632102Z",
+  "close_reason": "Landed on dev in e9471a9.",
+  "resolution": "done",
   "notes": [
     {
       "id": "20120968",
@@ -34,6 +34,9 @@
       "commit": "b7cca25",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "e9471a9",
+      "branch": "dev"
+    }
   }
 }
