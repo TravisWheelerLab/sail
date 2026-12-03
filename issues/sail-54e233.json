@@ -3,7 +3,7 @@
   "title": "Every benchmark implementation is one function",
   "body": "CLAUDE.md now requires each implementation that a benchmark runs to be one function, bespoke references included (134c526). The binaries in `benchmarks/bin/` predate the rule. `read` is the worst case. In `read/main.rs`, `framed`, `framed-read` and `framed-load` go through shared `builder`, `join` and `zeroed` helpers. `read/bespoke.rs` splits the bespoke reader into about ten functions.\n\n## Proposal\n\n- Rewrite every implementation in `benchmarks/bin/` as one function that calls only `libsail`, the standard library and outside crates. Closures inside it are allowed.\n- The harness keeps its helpers: `main`, argument parsing, comparison subcommands such as `read check`, and fixture generators such as `synth`.\n- Each binary's comparison subcommand passes before and after the rewrite.\n- Run the board for every benchmark whose implementation changed, and report the numbers without chasing them.\n\n## Out of scope\n\nThis starts after the next `libsail` release is cut. Jack wants the release out first.",
   "type": "chore",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 2,
   "labels": [
     "libsail"
@@ -12,13 +12,13 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/86f5c1aa",
-  "lease_expires": "2026-12-03T22:54:11.214314269Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T22:32:17.988646837Z",
-  "updated_at": "2026-12-03T22:48:56.107897708Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T22:49:02.561540017Z",
+  "closed_at": "2026-12-03T22:49:02.561540017Z",
+  "close_reason": "Each implementation in read, sample, mmap and order is now one function. The commits on dev are 4b21185, 8ce4bbb, 7a01e25 and 8b369c7. frame, index and open already met the rule. The note on this issue has the checks and the board numbers before and after.",
+  "resolution": "done",
   "notes": [
     {
       "id": "afbbfbb8",
@@ -34,6 +34,9 @@
       "commit": "e7297c3",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "8b369c7",
+      "branch": "dev"
+    }
   }
 }
