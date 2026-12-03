@@ -1,0 +1,28 @@
+{
+  "id": "sail-e32e06",
+  "title": "How is the limit of a threaded benchmark checked?",
+  "body": "Each API benchmark in `benchmarks/src/api.rs` has a `limit`. It is the most the candidate's time may be, as a multiple of the reference's, and the run fails above it. The limits of the single-threaded benchmarks are set a little above the larger of the warm and the cold ratio.\n\nA benchmark with a threaded implementation has `limit: None`. Those are `frame`, `open` and `par`, each on both fixtures. Their ratio moves with `--threads`. `frame` measured 0.38 times its reference on 4 threads and 0.32 on 8, on an AMD Ryzen 7 9800X3D with a warm cache.\n\nJack deferred the check for these because he saw too many ways for it to misfire. No design exists yet.\n\n## Open\n\n- Whether a limit holds at every thread count or is checked at one fixed count.\n- Whether the ratio also moves with the machine's memory bandwidth, which is where threaded framing stopped gaining.",
+  "type": "decision",
+  "status": "open",
+  "priority": 4,
+  "labels": [],
+  "parent": null,
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T01:28:37.054981778Z",
+  "updated_at": "2026-12-03T01:28:37.054981778Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "21feb92",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
