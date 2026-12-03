@@ -15,11 +15,20 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T22:55:16.89996928Z",
-  "updated_at": "2026-12-02T23:21:05.281628775Z",
+  "updated_at": "2026-12-03T02:31:31.077142807Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "0ce04837",
+      "at": "2026-12-03T02:31:31.077142057Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Threaded framing is at the memory floor of the test machine, an AMD Ryzen 7 9800X3D, so more threads cannot speed it up there. Measured at 21feb92 with a warm cache on 1 GiB files, inside one process.\n\n| what | 1 thread | 2 | 4 | 8 |\n|---|---|---|---|---|\n| positioned reads of the whole file, no search | 28 ms | 20 ms | 20 ms | 19 ms |\n| `memchr` over the mapped file, pages already touched | 19 ms | 19 ms | 19 ms | 19 ms |\n| `Framed::open_threaded`, 32 long records | 41 ms | 25 ms | 20 ms | 19 ms |\n| `Framed::open_threaded`, 2.66 M short records | 81 ms | 45 ms | 28 ms | 26 ms |\n\nNo read of 1 GiB from memory finished in under about 19 ms at any thread count. On long records framing reaches that at 4 threads. On short records it stays about 6 ms above it. Of that, joining the threads' position lists took 1.6 ms and `frame` took 2.7 ms, both on one thread. The first touch of a mapped file cost about 2 ms over a second pass, so page faults are not the limit. A caller that makes a second pass over the file after framing pays the same 19 ms again.",
+      "commit": "2f3492f",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
