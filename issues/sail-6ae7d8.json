@@ -3,7 +3,7 @@
   "title": "Find a way for the caller to lend the storage for parsed records",
   "body": "Every path in `libsail` that returns parsed content allocates it. `FastaParser::parse` returns a `FastaRecord` that owns three `Vec<u8>`, for the name, the rest of the header and the sequence. `StockholmParser::parse` and `HmmParser::parse` return owned records too. `FileSource::range` allocates a `Vec` for every range it reads.\n\nThe goal of this spike is a way for a caller to lend `libsail` the storage that parsed content is written into. `libsail` would then allocate nothing but its read buffers. The spike ends with a proposal, as one or more issues.\n\n## Constraints\n\n- It works over every `Source`, which today means a plain file and a mapped file, and later a source held in memory.\n- `Source` may change to allow it. One candidate is a method that reads into a buffer the caller lends and returns a slice, which a mapped source would satisfy without touching the buffer.\n\n```rust\nfn range_in<'a>(\n    &'a self,\n    start: u64,\n    len: usize,\n    buf: &'a mut Vec<u8>,\n) -> io::Result<&'a [u8]>;\n```\n\n- It serves the threaded operations of sail-1fcd2c and the serial ones alike.\n- The size of parsed content is not known until the file is read. A FASTA sequence is shorter than its bytes in the file by its line breaks.\n\n## Rejected\n\nsail-1fcd2c records both of these, with reasons.\n\n- An operation in `libsail` that measures every record and then fills a buffer the caller sized.\n- Handing chunks or partial records to the caller.\n\n## Open\n\n- What the lent storage is, and what `libsail` writes into it. Nobody has proposed a shape yet.",
   "type": "spike",
-  "status": "open",
+  "status": "in_progress",
   "priority": 4,
   "labels": [
     "libsail"
@@ -13,11 +13,11 @@
     "sail-d7f873"
   ],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/a50dbc87",
+  "lease_expires": "2026-12-03T00:35:46.741219769Z",
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.899602289Z",
-  "updated_at": "2026-12-03T00:04:36.646816942Z",
+  "updated_at": "2026-12-03T00:20:46.741219769Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
