@@ -1,0 +1,30 @@
+{
+  "id": "sail-40e524",
+  "title": "The order benchmark's two implementations read different records",
+  "body": "The `order` benchmark in `benchmarks/bin/order.rs` times `IndexedFasta::sample(100_000, SEED)` as the reference and `IndexedFasta::sample_in_order(100_000, SEED)` as the candidate. Its module doc says the two read the same records and differ only in the order of the reads. The `order` entry in `benchmarks/src/api.rs` is built on that claim.\n\nThe two read different records. On `benchmarks/runs/bench.fa`, `order reference` prints `residues=38308825` and `order run` prints `residues=38376424`. The old and the new binary from sail-54e233 print the same pair, so the rewrite did not cause it.\n\nThe cause is in `libsail`. `sample` returns a `Drawn`, which takes the first `m` positions of a `Permutation` keyed by the seed. `sample_in_order` walks a `Selection` in `select.rs`, which draws with Method D and Algorithm A. The two share a generator but not an algorithm. Neither doc comment promises that one seed gives one set of records.\n\nSo the benchmark compares two draws of the same size, not one draw read in two orders. The difference in residues is under 0.2%, so the effect on the timings is probably small. It is not measured.\n\n## Open\n\n- Should `sample` and `sample_in_order` draw the same records under one seed? That is a `libsail` API change.\n- If not, the `order` benchmark could read `sample(...)` sorted by position as its candidate, or the module doc and the entry could say the draws differ.",
+  "type": "bug",
+  "status": "open",
+  "priority": 2,
+  "labels": [
+    "libsail"
+  ],
+  "parent": null,
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T22:44:22.63610987Z",
+  "updated_at": "2026-12-03T22:44:22.63610987Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "8b369c7",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
