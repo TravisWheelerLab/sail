@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T08:18:12.185152687Z",
   "defer_until": null,
   "created_at": "2026-12-03T08:03:12.175890127Z",
-  "updated_at": "2026-12-03T08:03:12.185152687Z",
+  "updated_at": "2026-12-03T08:06:55.146595634Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "20120968",
+      "at": "2026-12-03T08:06:55.146594774Z",
+      "author": "Jack Roddy/a50dbc87",
+      "text": "Built on `dev` and not yet committed. One scan over `Delimit` now names and measures every format, and `lengths` works for all three. `stockholm::len_of` and `seq::len_of` are new. The tests cut a soup of both kinds of delimiter at every byte for each format, and hold each fixture record's length equal to the parsed record's.\n\nWarm, as the minimum of 5 runs on an AMD Ryzen 7 9800X3D, the `read-against-bespoke` candidate took these multiples of the bespoke reader, with the FASTA-only scan's figure in brackets:\n\n| input | 4 threads | 8 threads |\n|---|---|---|\n| 2.66 M short records | 0.96x (0.95x) | 0.99x (1.00x) |\n| 32 records of 32 MiB | 0.81x (0.77x) | 0.99x (0.95x) |\n\nLong records lost about 5 ms of 90. One thread now measures each record, where the old scan added up a long record's parts across threads. That answers the open question for now: the generic scan is level with the bespoke reader without a FASTA-only path.",
+      "commit": "b7cca25",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "b7cca25",
