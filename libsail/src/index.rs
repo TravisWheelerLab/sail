@@ -952,12 +952,7 @@ impl Index {
             bail_parse!("an index opened in place cannot be named, only one read whole")
         };
 
-        if u32::try_from(offsets.len()).is_err() {
-            bail_parse!(
-                "an index of {} records is past the u32 a name lookup addresses",
-                offsets.len()
-            )
-        }
+        name_limit(offsets.len())?;
 
         Ok(offsets)
     }
@@ -2093,6 +2088,12 @@ mod tests {
     }
 
     #[test]
+    fn a_name_lookup_takes_u32_max_records_and_refuses_one_more() {
+        assert!(name_limit(u32::MAX as usize).is_ok());
+        assert!(name_limit(u32::MAX as usize + 1).is_err());
+    }
+
+    #[test]
     fn a_name_longer_than_an_index_holds_is_refused() {
         let mut index = Index::new(Format::Fasta, vec![off(0, 1)]);
 
@@ -2832,6 +2833,15 @@ fn found_in_for<W: Window>(
             format, total, range_len, chunk, threads, extras, window,
         ),
     }
+}
+
+/// Refuse more records than the `u32` a name lookup addresses.
+fn name_limit(records: usize) -> Result<()> {
+    if u32::try_from(records).is_err() {
+        bail_parse!("an index of {records} records is past the u32 a name lookup addresses")
+    }
+
+    Ok(())
 }
 
 /// Index every record of `file` as `format` on up to `threads` threads.
@@ -4367,7 +4377,12 @@ impl FramedBuilder {
             window,
         )?;
 
-        Ok(Index::of_found(self.format, found))
+        let index = Index::of_found(self.format, found);
+        if self.names {
+            index.nameable()?;
+        }
+
+        Ok(index)
     }
 }
 
