@@ -1,0 +1,28 @@
+{
+  "id": "sail-ce609a",
+  "title": "Does the benchmark board move to a TUI?",
+  "body": "`benchmarks/src/board.rs` draws the board for both benchmark suites. It prints a table with ANSI escapes and repaints it in place from a thread while the runs go. When the runs end it prints each benchmark's caption under the numbers. A caption is the `same_work` line and, for the API benchmarks, the `tests` and `reference` descriptions that the project's `CLAUDE.md` now requires.\n\nThe captions are several wrapped lines each. A run of every benchmark prints more than one screen, and the board cannot scroll or hide anything.\n\n## Options\n\n- Keep the current renderer. Cost: long captions push the numbers off the screen on a full run.\n- Draw on the alternate screen ourselves. We would handle keys, the mouse and scrolling in `board.rs`. Cost: we write and keep that code, and it adds no dependency.\n- Use a TUI crate. Cost: a dependency in `benchmarks`, which is not a workspace member and ships to nobody.\n\nJack raised the second and third options and has not chosen. The features he named are a description that opens when clicked and a page that scrolls for a run of every benchmark.\n\n## Open\n\n- What the board prints when stdout is not a terminal. Today it prints the same table without colour.",
+  "type": "decision",
+  "status": "open",
+  "priority": 4,
+  "labels": [],
+  "parent": null,
+  "blocked_by": [],
+  "related": [],
+  "assignee": null,
+  "lease_expires": null,
+  "defer_until": null,
+  "created_at": "2026-12-03T00:47:36.756346051Z",
+  "updated_at": "2026-12-03T00:47:36.756346051Z",
+  "closed_at": null,
+  "close_reason": null,
+  "resolution": null,
+  "notes": [],
+  "stamps": {
+    "created": {
+      "commit": "21feb92",
+      "branch": "dev"
+    },
+    "closed": null
+  }
+}
