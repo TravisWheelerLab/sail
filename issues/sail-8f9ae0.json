@@ -3,7 +3,7 @@
   "title": "Does recording lengths and names while framing match the bespoke reader?",
   "body": "The `read-against-bespoke` benchmark compares two programs that build one buffer of every record's residues. The candidate uses `Framed::map_threaded` to find the records. It then reads every record again to count its residues and take its name, and a third time to copy. The bespoke reader finds, counts and names in one pass.\n\nOn an AMD Ryzen 7 9800X3D at 8 threads, a pass over 1 GiB costs about 19 ms at any thread count. The candidate takes 1.02 times the reference on short records and 1.21 times on long ones. On a server with two Intel Xeon Platinum 8568Y+ processors it takes 1.09 to 1.32 times. sail-1fcd2c holds the tables.\n\nThis spike answers one question. Does recording each record's length and name during threaded framing bring the candidate level with the bespoke reader?\n\n## Method\n\n- Add the work to the private threaded scan behind a temporary function, with no public design.\n- Change the candidate to take lengths and names from that function and drop its counting pass.\n- Measure on 4 and 8 threads, on both fixtures, with `read check` passing.\n\nNothing from the spike is committed.\n\n## What follows a yes\n\nA builder on `Framed` with a method for each switch. Jack has agreed to the shape.\n\n```rust\nlet framed = Framed::builder(path, Format::Fasta)\n    .threads(8)\n    .names()\n    .lengths()\n    .open()?;\n```\n\n- A length is the number of bytes `FastaParser::parse` keeps as the sequence, which `fasta::len_of` computes for one record.\n- Asking for lengths on Stockholm or p7hmm is an error.\n- Lengths are not written to the `.saidx` file at first.\n- Each combination of switches gets its own scan loop, chosen once, so that plain framing does not slow down.\n\n## Risks\n\n- An index with names holds a sorted table for lookup by name, built on one thread. The bespoke reader builds no such table.\n- Counting five kinds of whitespace byte may cost more on one thread than counting line breaks.\n- A record can span two threads' ranges. A length adds up across the parts. The header line does not, since its spaces are not sequence.",
   "type": "spike",
-  "status": "open",
+  "status": "in_progress",
   "priority": 1,
   "labels": [
     "libsail"
@@ -11,11 +11,11 @@
   "parent": "sail-1fcd2c",
   "blocked_by": [],
   "related": [],
-  "assignee": null,
-  "lease_expires": null,
+  "assignee": "Jack Roddy/a50dbc87",
+  "lease_expires": "2026-12-03T04:42:45.981416965Z",
   "defer_until": null,
   "created_at": "2026-12-03T04:27:45.972314148Z",
-  "updated_at": "2026-12-03T04:27:45.972314148Z",
+  "updated_at": "2026-12-03T04:27:45.981416965Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
