@@ -3,7 +3,7 @@
   "title": "`Framed::open_threaded` and `Framed::map_threaded` come out before they ship",
   "body": "`Framed::open_threaded(path, format, threads)` and `Framed::map_threaded(path, format, threads)` are new since `libsail-v0.4.4`. Since 2202668 each one is a single call: `Framed::builder(path, format).threads(threads).open()`, or `.map()`. The builder rule in CLAUDE.md keeps the plain constructors that already existed, and these two have not shipped yet. Once a release ships them, removing them is a breaking change.\n\n## Proposal\n\nRemove both before the next `libsail` release. Their callers in tests and in `benchmarks/` move to `Framed::builder(..).threads(n)`. The changelog entry under `## [Unreleased]` that names them is rewritten around the builder.\n\n`Fasta::open_threaded`, `Stockholm::open_threaded`, `Hmm::open_threaded` and `index::count_threaded` stay. They have no builder.\n\n## Cost\n\nTwo public functions that no release has shipped go away. `cargo semver-checks` against `libsail-v0.4.4` does not see them, since they are not in that release.",
   "type": "task",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 1,
   "labels": [
     "libsail"
@@ -12,19 +12,22 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/86f5c1aa",
-  "lease_expires": "2026-12-03T22:41:59.241562664Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T22:24:40.141990459Z",
-  "updated_at": "2026-12-03T22:26:59.241562664Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T22:32:28.590711549Z",
+  "closed_at": "2026-12-03T22:32:28.590711549Z",
+  "close_reason": "Landed in 3684155. Both functions are gone, tests and the `frame` benchmark call `FramedBuilder::open`, and the changelog entry is folded into the one for `Framed::builder`.",
+  "resolution": "done",
   "notes": [],
   "stamps": {
     "created": {
       "commit": "e4f4206",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "e7297c3",
+      "branch": "dev"
+    }
   }
 }
