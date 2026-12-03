@@ -17,11 +17,20 @@
   "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-02T23:10:26.879608855Z",
-  "updated_at": "2026-12-03T09:07:28.222793141Z",
+  "updated_at": "2026-12-03T09:07:28.23287212Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "be328997",
+      "at": "2026-12-03T09:07:28.23287148Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "Rewrote the body. The proposal is now a trait and one builder method in place of a second form of each threaded function, to follow the builder rule in CLAUDE.md. Waiting on Jack's review before any code.",
+      "commit": "897ea5f",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "661847c",
