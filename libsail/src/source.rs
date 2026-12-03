@@ -1,7 +1,8 @@
 //! Where an indexed collection's bytes come from.
 //!
 //! [`FileSource`] reads each range when asked; `MmapSource`, with the `mmap`
-//! feature, has the file mapped and hands back a slice of it. Which one a
+//! feature, has the file mapped and hands back a slice of it; [`MemSource`]
+//! holds the whole file in memory and hands back a slice of that. Which one a
 //! collection holds is a type parameter, so a caller picks the trade and pays
 //! for nothing else.
 
@@ -130,24 +131,55 @@ impl Source for MmapSource {
         // fails the way a short file does rather than
         // panicking. only a truncation *after* mapping is
         // the SIGBUS that open's contract covers
-        let start = usize::try_from(start).map_err(|_| short())?;
-        let end = start.checked_add(len).ok_or_else(short)?;
-
-        self.map
-            .get(start..end)
+        slice_of(&self.map, start, len)
             .map(Cow::Borrowed)
             .ok_or_else(short)
     }
 
     fn slice(&self, start: u64, len: usize) -> Option<&[u8]> {
-        let start = usize::try_from(start).ok()?;
-
-        self.map.get(start..start.checked_add(len)?)
+        slice_of(&self.map, start, len)
     }
 }
 
+// ---
+
+/// A whole file read into memory, so a range is a slice of it. Holds memory
+/// equal to the file's size, which the kernel cannot reclaim.
+pub struct MemSource {
+    bytes: Vec<u8>,
+}
+
+impl MemSource {
+    pub(crate) fn new(bytes: Vec<u8>) -> Self {
+        MemSource { bytes }
+    }
+
+    /// The file's bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl Source for MemSource {
+    fn range(&self, start: u64, len: usize) -> io::Result<Cow<'_, [u8]>> {
+        slice_of(&self.bytes, start, len)
+            .map(Cow::Borrowed)
+            .ok_or_else(short)
+    }
+
+    fn slice(&self, start: u64, len: usize) -> Option<&[u8]> {
+        slice_of(&self.bytes, start, len)
+    }
+}
+
+/// The `len` bytes of `bytes` at `start`, or `None` past the end.
+fn slice_of(bytes: &[u8], start: u64, len: usize) -> Option<&[u8]> {
+    let start = usize::try_from(start).ok()?;
+
+    bytes.get(start..start.checked_add(len)?)
+}
+
 /// The error a range past the end reports.
-#[cfg(feature = "mmap")]
 fn short() -> io::Error {
     // std's own wording for a read_exact that ran out, which
     // pread.rs's Windows arm reproduces too: tests match on

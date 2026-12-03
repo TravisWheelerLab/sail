@@ -35,6 +35,12 @@ cargo's reading of it below 1.0: the **minor** is the breaking axis, so 0.2 to
   block is `Piece::Whole`. A longer one comes as `Piece::Part`s. Over a mapped
   file every record is whole and nothing is copied.
 - `Source::slice` and `Source::read_at`, each with a default body.
+- `MemSource` is a `Source` that holds a whole file as one `Vec<u8>`.
+  `MemSource::range` returns a slice of the `Vec`. It needs no `unsafe` and no
+  feature.
+- `FramedBuilder::load` reads the file into a `MemSource` and frames it in the
+  same pass. Each thread scans the bytes it has just read. `load` builds the
+  same index as `open`.
 
 ### Changed
 

@@ -16,7 +16,7 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use memchr::memmem;
@@ -26,7 +26,7 @@ use crate::format::Format;
 #[cfg(feature = "mmap")]
 use crate::source::MmapSource;
 #[cfg(any(unix, windows))]
-use crate::source::{FileSource, Source};
+use crate::source::{FileSource, MemSource, Source};
 
 /// Where one record sits in the bytes it was indexed from.
 #[derive(Default, Clone, Copy, Debug, PartialEq)]
@@ -423,19 +423,19 @@ fn file_count<D: Delimit>(file: &File, threads: usize) -> Result<usize> {
 }
 
 /// Index every record of the `total` bytes that `window` lends, on up to
-/// `threads` threads.
+/// `threads` threads. `window` makes the view of one range.
 #[cfg(any(unix, windows))]
 fn offsets_in<D, W>(
     total: u64,
     threads: usize,
-    window: impl Fn() -> W + Sync,
+    window: impl Fn(Range<u64>) -> W + Sync,
 ) -> Result<Vec<Offset>>
 where
     D: Delimit,
     W: Window,
 {
     let positions = scan_ranges(total, range_len(total, threads), threads, |range| {
-        window().positions::<D>(range, total)
+        window(range.clone()).positions::<D>(range, total)
     })?;
 
     Ok(frame::<D>(&positions, total))
@@ -2333,7 +2333,7 @@ trait Window {
 
     /// Absolute positions of every anchored delimiter that starts in `range`
     /// of the file's `total` bytes.
-    fn positions<D: Delimit>(&self, range: Range<u64>, total: u64) -> Result<Vec<u64>>;
+    fn positions<D: Delimit>(&mut self, range: Range<u64>, total: u64) -> Result<Vec<u64>>;
 }
 
 #[cfg(any(unix, windows))]
@@ -2351,7 +2351,7 @@ impl Window for FileWindow<'_> {
         Ok(&self.buf)
     }
 
-    fn positions<D: Delimit>(&self, range: Range<u64>, total: u64) -> Result<Vec<u64>> {
+    fn positions<D: Delimit>(&mut self, range: Range<u64>, total: u64) -> Result<Vec<u64>> {
         let mut positions = Vec::new();
         scan_file_range::<D>(self.file, range, total, CHUNK, |position| {
             positions.push(position)
@@ -2370,11 +2370,147 @@ impl Window for SliceWindow<'_> {
         Ok(&self.0[start as usize..][..len])
     }
 
-    fn positions<D: Delimit>(&self, range: Range<u64>, _: u64) -> Result<Vec<u64>> {
+    fn positions<D: Delimit>(&mut self, range: Range<u64>, _: u64) -> Result<Vec<u64>> {
         Ok(scan_bytes_range::<D>(
             self.0,
             range.start as usize..range.end as usize,
         ))
+    }
+}
+
+/// The view of one range of a file that [`FramedBuilder::load`] reads into
+/// memory. It reads the range into `bytes` and lends windows from there.
+#[cfg(any(unix, windows))]
+struct LoadWindow<'a> {
+    file: &'a File,
+
+    /// Where the range starts in the file.
+    start: u64,
+
+    /// The range's place in the memory the file is read into.
+    bytes: &'a mut [u8],
+
+    /// How many of `bytes` have been read.
+    filled: usize,
+
+    /// A window that reaches outside the range.
+    buf: Vec<u8>,
+
+    /// How many bytes [`positions`](Window::positions) reads at a time.
+    chunk: usize,
+}
+
+/// `bytes` cut into ranges of `range_len`, each kept until a
+/// [`LoadWindow`] takes it.
+#[cfg(any(unix, windows))]
+fn pieces(bytes: &mut [u8], range_len: u64) -> Vec<Mutex<Option<&mut [u8]>>> {
+    bytes
+        .chunks_mut(range_len as usize)
+        .map(|piece| Mutex::new(Some(piece)))
+        .collect()
+}
+
+#[cfg(any(unix, windows))]
+impl<'a> LoadWindow<'a> {
+    /// The window over `range` of `file`, which reads into the piece of
+    /// `pieces` that holds the range.
+    fn take(
+        file: &'a File,
+        range: Range<u64>,
+        pieces: &[Mutex<Option<&'a mut [u8]>>],
+        range_len: u64,
+        chunk: usize,
+    ) -> Self {
+        let bytes = pieces[(range.start / range_len) as usize]
+            .lock()
+            .expect("no scan panics holding a piece")
+            .take()
+            .expect("each range is scanned once");
+
+        LoadWindow {
+            file,
+            start: range.start,
+            bytes,
+            filled: 0,
+            buf: Vec::new(),
+            chunk,
+        }
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Window for LoadWindow<'_> {
+    fn window(&mut self, start: u64, len: usize) -> Result<&[u8]> {
+        let end = start + len as u64;
+        let own_end = self.start + self.bytes.len() as u64;
+
+        // a scan asks for windows in file order, so this reads
+        // the range a window at a time, just before the scan
+        // of those bytes
+        let want = (end.clamp(self.start, own_end) - self.start) as usize;
+        if want > self.filled {
+            let at = self.start + self.filled as u64;
+            crate::pread::read_exact_at(self.file, &mut self.bytes[self.filled..want], at)?;
+            self.filled = want;
+        }
+
+        if start >= self.start && end <= own_end {
+            let at = (start - self.start) as usize;
+
+            return Ok(&self.bytes[at..at + len]);
+        }
+
+        // the bytes before the range and after it are in
+        // other threads' pieces, so this reads them from the
+        // file into buf
+        let lo = self.start.clamp(start, end);
+        let hi = own_end.clamp(lo, end);
+        self.buf.resize(len, 0);
+        if start < lo {
+            crate::pread::read_exact_at(self.file, &mut self.buf[..(lo - start) as usize], start)?;
+        }
+        if lo < hi {
+            self.buf[(lo - start) as usize..(hi - start) as usize].copy_from_slice(
+                &self.bytes[(lo - self.start) as usize..(hi - self.start) as usize],
+            );
+        }
+        if hi < end {
+            crate::pread::read_exact_at(self.file, &mut self.buf[(hi - start) as usize..], hi)?;
+        }
+
+        Ok(&self.buf)
+    }
+
+    fn positions<D: Delimit>(&mut self, range: Range<u64>, total: u64) -> Result<Vec<u64>> {
+        let needle = needle::<D>();
+        let finder = memmem::Finder::new(&needle);
+
+        // the same bounds as scan_bytes_range searches
+        let from = range.start.saturating_sub(1);
+        let end = (range.end + D::DELIM.len() as u64 - 1).min(total);
+        let mut positions = Vec::new();
+
+        let mut at = from;
+        while at < end {
+            let to = (at + self.chunk.max(needle.len()) as u64).min(end);
+            let bytes = self.window(at, (to - at) as usize)?;
+
+            // byte 0 has no newline before it to anchor on
+            if at == 0 && range.start == 0 && bytes.starts_with(D::DELIM) {
+                positions.push(0);
+            }
+            positions.extend(finder.find_iter(bytes).map(|i| at + i as u64 + 1));
+
+            if to == end {
+                break;
+            }
+            // the next window starts early enough to see a
+            // needle cut by this one's end, and late enough
+            // not to see one this one found
+            at = to + 1 - needle.len() as u64;
+        }
+
+        Ok(positions)
     }
 }
 
@@ -2644,7 +2780,7 @@ fn join(parts: Vec<Part>, threads: usize, extras: Extras) -> Result<Found> {
 }
 
 /// Scan `total` bytes in ranges of `range_len` on up to `threads` threads,
-/// where `window` makes one thread's view of the bytes.
+/// where `window` makes the view of one range.
 fn found_in<D, M, W>(
     format: Format,
     total: u64,
@@ -2652,7 +2788,7 @@ fn found_in<D, M, W>(
     chunk: usize,
     threads: usize,
     extras: Extras,
-    window: impl Fn() -> W + Sync,
+    window: impl Fn(Range<u64>) -> W + Sync,
 ) -> Result<Found>
 where
     D: Delimit,
@@ -2663,8 +2799,9 @@ where
     let parts = crate::threads::run(ranges, threads, |n| {
         let range = nth_range(n, range_len, total);
         let mut measure = M::new(format, extras);
+        let mut window = window(range.clone());
 
-        scan_part::<D, M, W>(&mut window(), range, total, chunk, &mut measure, extras)
+        scan_part::<D, M, W>(&mut window, range, total, chunk, &mut measure, extras)
     })?;
 
     join(parts, threads, extras)
@@ -2678,7 +2815,7 @@ fn found_in_for<W: Window>(
     chunk: usize,
     threads: usize,
     extras: Extras,
-    window: impl Fn() -> W + Sync,
+    window: impl Fn(Range<u64>) -> W + Sync,
 ) -> Result<Found> {
     use crate::seq::fasta::FastaDelimiter;
     use crate::seq::p7hmm::HmmDelimiter;
@@ -2702,7 +2839,7 @@ fn found_in_for<W: Window>(
 pub(crate) fn file_offsets_for(file: &File, format: Format, threads: usize) -> Result<Vec<Offset>> {
     let total = file.metadata()?.len();
 
-    offsets_for(format, total, threads, || FileWindow {
+    offsets_for(format, total, threads, |_| FileWindow {
         file,
         buf: Vec::new(),
     })
@@ -2714,7 +2851,7 @@ fn offsets_for<W: Window>(
     format: Format,
     total: u64,
     threads: usize,
-    window: impl Fn() -> W + Sync,
+    window: impl Fn(Range<u64>) -> W + Sync,
 ) -> Result<Vec<Offset>> {
     use crate::seq::fasta::FastaDelimiter;
     use crate::seq::p7hmm::HmmDelimiter;
@@ -3841,7 +3978,8 @@ pub struct Framed<S: Source = FileSource> {
 #[cfg(any(unix, windows))]
 impl Framed<FileSource> {
     /// A builder for the file at `path`, in `format`. Each method turns one thing
-    /// on, and [`open`](FramedBuilder::open) or [`map`](FramedBuilder::map) builds.
+    /// on, and [`open`](FramedBuilder::open), [`map`](FramedBuilder::map) or
+    /// [`load`](FramedBuilder::load) builds.
     pub fn builder(path: impl AsRef<Path>, format: Format) -> FramedBuilder {
         FramedBuilder {
             path: path.as_ref().to_path_buf(),
@@ -4133,7 +4271,7 @@ impl FramedBuilder {
 
         let source = FileSource::open(&self.path)?;
         let file = source.file();
-        let index = self.index(file.metadata()?.len(), CHUNK, || FileWindow {
+        let index = self.index(file.metadata()?.len(), CHUNK, |_| FileWindow {
             file,
             buf: Vec::new(),
         })?;
@@ -4161,9 +4299,43 @@ impl FramedBuilder {
         //         alive
         let source = unsafe { MmapSource::open(&self.path)? };
         let bytes = source.bytes();
-        let index = self.index(bytes.len() as u64, BLOCK, || SliceWindow(bytes))?;
+        let index = self.index(bytes.len() as u64, BLOCK, |_| SliceWindow(bytes))?;
 
         Ok(Framed { source, index })
+    }
+
+    /// Read the whole file into memory and scan it in the same pass. Each
+    /// thread scans the bytes it has just read.
+    ///
+    /// # Errors
+    ///
+    /// As for [`open`](Self::open).
+    pub fn load(self) -> Result<Framed<MemSource>> {
+        crate::threads::check(self.threads)?;
+
+        let file = File::open(&self.path)?;
+        let total = file.metadata()?.len();
+        let len = usize::try_from(total)
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::OutOfMemory))?;
+
+        // the zeroed buffer comes from the allocator
+        // untouched, so the thread that reads a range is the
+        // first to touch its pages
+        let mut bytes = vec![0u8; len];
+
+        // index cuts the file at this same length, so its
+        // range n is the nth piece here
+        let range_len = range_len(total, self.threads);
+        let pieces = pieces(&mut bytes, range_len);
+        let index = self.index(total, CHUNK, |range| {
+            LoadWindow::take(&file, range, &pieces, range_len, CHUNK)
+        })?;
+        drop(pieces);
+
+        Ok(Framed {
+            source: MemSource::new(bytes),
+            index,
+        })
     }
 
     /// Index the `total` bytes that `window` lends, reading `chunk` at a time
@@ -4172,7 +4344,7 @@ impl FramedBuilder {
         &self,
         total: u64,
         chunk: usize,
-        window: impl Fn() -> W + Sync,
+        window: impl Fn(Range<u64>) -> W + Sync,
     ) -> Result<Index> {
         if !self.names && !self.lengths {
             let offsets = offsets_for(self.format, total, self.threads, window)?;
@@ -4564,7 +4736,7 @@ mod framed_tests {
             block,
             threads,
             BOTH,
-            || SliceWindow(bytes),
+            |_| SliceWindow(bytes),
         )
         .unwrap()
     }
@@ -4578,13 +4750,123 @@ mod framed_tests {
     ) -> Found {
         let total = file.metadata().unwrap().len();
 
-        found_in_for(format, total, range_len, chunk, threads, BOTH, || {
+        found_in_for(format, total, range_len, chunk, threads, BOTH, |_| {
             FileWindow {
                 file,
                 buf: Vec::new(),
             }
         })
         .unwrap()
+    }
+
+    /// Scan `file` in ranges of `range_len` as [`FramedBuilder::load`] does,
+    /// and return what the scan found with the bytes it read.
+    fn found_in_load(
+        format: Format,
+        file: &File,
+        range_len: u64,
+        chunk: usize,
+        threads: usize,
+    ) -> (Found, Vec<u8>) {
+        let total = file.metadata().unwrap().len();
+        let mut bytes = vec![0u8; total as usize];
+        let pieces = pieces(&mut bytes, range_len);
+        let found = found_in_for(format, total, range_len, chunk, threads, BOTH, |range| {
+            LoadWindow::take(file, range, &pieces, range_len, chunk)
+        })
+        .unwrap();
+        drop(pieces);
+
+        (found, bytes)
+    }
+
+    /// Find every delimiter of `file` in ranges of `range_len` as
+    /// [`FramedBuilder::load`] does, and return the positions with the bytes
+    /// read.
+    fn positions_in_load<D: Delimit>(
+        file: &File,
+        range_len: u64,
+        chunk: usize,
+    ) -> (Vec<u64>, Vec<u8>) {
+        let total = file.metadata().unwrap().len();
+        let mut bytes = vec![0u8; total as usize];
+        let pieces = pieces(&mut bytes, range_len);
+        let positions = scan_ranges(total, range_len, 1, |range| {
+            LoadWindow::take(file, range.clone(), &pieces, range_len, chunk)
+                .positions::<D>(range, total)
+        })
+        .unwrap();
+        drop(pieces);
+
+        (positions, bytes)
+    }
+
+    /// Range lengths that cut `total` bytes at every byte when that is cheap,
+    /// and at a spread of lengths when it is not.
+    fn range_lens(total: u64) -> Box<dyn Iterator<Item = u64>> {
+        if total < 10_000 {
+            Box::new(1..=total)
+        } else {
+            Box::new((1..=3).chain((2..16).map(|n| 1u64 << n)))
+        }
+    }
+
+    #[test]
+    fn a_file_loaded_in_ranges_names_and_measures_as_one_pass_does() {
+        for (path, format) in FIXTURES {
+            let file = File::open(path).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let (offsets, lengths, names) = expected(format, &bytes);
+
+            for range_len in range_lens(bytes.len() as u64) {
+                let (found, loaded) = found_in_load(format, &file, range_len, 64, 1);
+
+                assert_eq!(found.offsets, offsets, "{path} at {range_len}");
+                assert_eq!(
+                    found.lengths.as_deref(),
+                    Some(&lengths[..]),
+                    "{path} at {range_len}"
+                );
+                assert_eq!(found.names, names, "{path} at {range_len}");
+                assert!(loaded == bytes, "{path} at {range_len}");
+            }
+
+            for range_len in [1, 7, 100, 1000] {
+                let (found, loaded) = found_in_load(format, &file, range_len, 64, 4);
+
+                assert_eq!(found.offsets, offsets, "{path} on 4 threads");
+                assert!(loaded == bytes, "{path} on 4 threads");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_loaded_in_ranges_finds_every_delimiter_a_search_in_place_finds() {
+        use crate::seq::fasta::FastaDelimiter;
+        use crate::seq::p7hmm::HmmDelimiter;
+        use crate::seq::stockholm::StockholmDelimiter;
+
+        fn check<D: Delimit>(path: &str) {
+            let file = File::open(path).unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let want = scan_bytes_range::<D>(&bytes, 0..bytes.len());
+
+            for range_len in range_lens(bytes.len() as u64) {
+                // a chunk shorter than the needle reads a
+                // needle's length at a time
+                for chunk in [1, 5, 64] {
+                    let (positions, loaded) = positions_in_load::<D>(&file, range_len, chunk);
+
+                    assert_eq!(positions, want, "{path} at {range_len}, chunk {chunk}");
+                    assert!(loaded == bytes, "{path} at {range_len}, chunk {chunk}");
+                }
+            }
+        }
+
+        check::<FastaDelimiter>(fixture!("proteins.fa"));
+        check::<FastaDelimiter>(fixture!("proteins_extra.fa"));
+        check::<StockholmDelimiter>(fixture!("families.sto"));
+        check::<HmmDelimiter>(fixture!("models.hmm"));
     }
 
     #[test]
@@ -4729,6 +5011,57 @@ mod framed_tests {
         let (path, format) = FIXTURES[0];
 
         assert!(Framed::builder(path, format).threads(0).open().is_err());
+        assert!(Framed::builder(path, format).threads(0).load().is_err());
+    }
+
+    #[test]
+    fn a_builder_loads_to_the_index_it_opens_to() {
+        let fixtures = FIXTURES
+            .into_iter()
+            .chain([(fixture!("proteins_extra.fa"), Format::Fasta)]);
+
+        for (path, format) in fixtures {
+            let bytes = std::fs::read(path).unwrap();
+
+            for threads in 1..=4 {
+                for extras in [false, true] {
+                    let builder = || {
+                        let builder = Framed::builder(path, format).threads(threads);
+                        if extras {
+                            builder.names().lengths()
+                        } else {
+                            builder
+                        }
+                    };
+                    let opened = builder().open().unwrap();
+                    let loaded = builder().load().unwrap();
+                    let what = format!("{path} on {threads} threads, extras {extras}");
+
+                    assert_eq!(loaded.index().offsets(), opened.index().offsets(), "{what}");
+                    assert_eq!(loaded.index().lengths(), opened.index().lengths(), "{what}");
+                    assert_eq!(names_of(loaded.index()), names_of(opened.index()), "{what}");
+                    assert!(loaded.source.bytes() == bytes, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_file_loads_to_no_records() {
+        let path = std::env::temp_dir().join(format!("libsail-empty-{}.fa", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+
+        let loaded = Framed::builder(&path, Format::Fasta)
+            .threads(4)
+            .names()
+            .lengths()
+            .load()
+            .unwrap();
+
+        assert!(loaded.is_empty());
+        assert!(loaded.source.bytes().is_empty());
+
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[cfg(feature = "mmap")]
@@ -4782,6 +5115,38 @@ mod framed_tests {
                 "{threads} threads"
             );
             assert_eq!(names_of(built.index()), &names, "{threads} threads");
+
+            let loaded = Framed::builder(&path, Format::Fasta)
+                .threads(threads)
+                .names()
+                .lengths()
+                .load()
+                .unwrap();
+            assert_eq!(
+                loaded.index().offsets(),
+                Some(&offsets[..]),
+                "{threads} threads"
+            );
+            assert_eq!(
+                loaded.index().lengths(),
+                Some(&lengths[..]),
+                "{threads} threads"
+            );
+            assert_eq!(names_of(loaded.index()), &names, "{threads} threads");
+            assert!(loaded.source.bytes() == bytes, "{threads} threads");
+
+            // with nothing asked, the scan finds delimiters
+            // without naming or measuring, by another path
+            let plain = Framed::builder(&path, Format::Fasta)
+                .threads(threads)
+                .load()
+                .unwrap();
+            assert_eq!(
+                plain.index().offsets(),
+                Some(&offsets[..]),
+                "{threads} threads"
+            );
+            assert!(plain.source.bytes() == bytes, "{threads} threads");
 
             #[cfg(feature = "mmap")]
             {
@@ -4898,6 +5263,23 @@ mod framed_tests {
                 assert_eq!(
                     bytes,
                     &framed.record(n).unwrap().unwrap()[..],
+                    "{path} record {n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_reader_over_a_loaded_file_hands_out_every_record_whole() {
+        for (path, format) in FIXTURES {
+            let loaded = Framed::builder(path, format).load().unwrap();
+            let opened = Framed::open(path, format).unwrap();
+
+            for (n, bytes, whole) in read_in_blocks(&loaded, 0..loaded.len(), 1) {
+                assert!(whole, "{path} record {n}");
+                assert_eq!(
+                    bytes,
+                    &opened.record(n).unwrap().unwrap()[..],
                     "{path} record {n}"
                 );
             }
