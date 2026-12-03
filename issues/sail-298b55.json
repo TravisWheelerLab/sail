@@ -15,11 +15,20 @@
   "lease_expires": "2026-12-03T09:21:56.095677989Z",
   "defer_until": null,
   "created_at": "2026-12-03T08:16:39.615217954Z",
-  "updated_at": "2026-12-03T09:06:56.095677989Z",
+  "updated_at": "2026-12-03T09:10:57.810057789Z",
   "closed_at": null,
   "close_reason": null,
   "resolution": null,
-  "notes": [],
+  "notes": [
+    {
+      "id": "5ceb8003",
+      "at": "2026-12-03T09:10:57.810057129Z",
+      "author": "Jack Roddy/86f5c1aa",
+      "text": "Landed in 2202668 on `dev`. The open question is settled: plain framing keeps its own loop.\n\nI tried plain framing through `scan_part` with no names and no lengths asked for. `FastaMeasure` and `WholeMeasure` returned at once from `feed` in that try. It was slower, so `scan_file_range` and `scan_bytes_range` stay. `threaded-framing` ran on 4 threads, min of 5, at HEAD 897ea5f, then through `scan_part`, then as committed.\n\n| input | cache | HEAD | through `scan_part` | committed |\n|---|---|---|---|---|\n| short | warm | 30.94 ms, 63.9 MiB | 32.94 ms, 89.7 MiB | 28.54 ms, 64.0 MiB |\n| long | warm | 19.73 ms, 6.4 MiB | 23.18 ms, 6.5 MiB | 19.83 ms, 6.6 MiB |\n| short | cold | 130.41 ms, 64.0 MiB | 130.80 ms, 91.4 MiB | 129.45 ms, 64.1 MiB |\n| long | cold | 81.70 ms, 6.4 MiB | 85.02 ms, 6.5 MiB | 80.54 ms, 6.5 MiB |\n\nThe `index` benchmark (`build_index`, one thread) does not touch the changed code. It took 85.37 ms warm and 175.83 ms cold at HEAD, and 83.18 ms warm and 177.93 ms cold as committed.\n\nWhat the commit folds:\n\n- `FramedBuilder::open` and `FramedBuilder::map` call one private `FramedBuilder::index`, which takes the file's length, the read size and a function that makes a `Window`.\n- `Framed::open_threaded` and `Framed::map_threaded` call the builder.\n- `file_offsets` and `bytes_offsets` became one `offsets_in`, generic over `Window`. `Window` gained a `positions` method. `FileWindow` answers it with `scan_file_range` and `SliceWindow` with `scan_bytes_range`.\n\n`open_threaded` on `Fasta`, `Stockholm` and `Hmm` stays as it was. Each body is one call to `parse::file_threaded` and the struct around its result. A fold would need a private trait to tie each collection to its parser and format. That trait would cost more lines than it removes.\n\nCounting still runs through `scan_file_range`. A count through `scan_part` would hold an offset for every record, where the count holds one number for each range.",
+      "commit": "2202668",
+      "branch": "dev"
+    }
+  ],
   "stamps": {
     "created": {
       "commit": "e9471a9",
