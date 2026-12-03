@@ -3,7 +3,7 @@
   "title": "`Framed` is built by a builder that can record names and lengths",
   "body": "`Framed` holds a file and its `Index`. Four constructors build one by scanning a file.\n\n```rust\nimpl Framed<FileSource> {\n    pub fn open(path: impl AsRef<Path>, format: Format) -> Result<Self>;\n    pub fn open_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<Self>;\n}\n\nimpl Framed<MmapSource> {\n    pub unsafe fn map(path: impl AsRef<Path>, format: Format) -> Result<Self>;\n    pub unsafe fn map_threaded(path: impl AsRef<Path>, format: Format, threads: usize) -> Result<Self>;\n}\n```\n\nEach records only where every record starts and how many bytes it has. `Framed::name_index` adds names afterwards by reading every record again. `Index::build_named` records names during its scan, on one thread and from a stream.\n\nA caller that needs each record's residue count has to read every record after framing. The spike sail-8f9ae0 measured that second read. On a file of 32 records of 32 MiB at 8 threads, a caller that builds one buffer of residues took 1.21 times a bespoke reader. With lengths and names recorded during framing it took 1.04 times. On a file of 2.66 M short records it took 1.00 times either way.\n\n## Proposal\n\nA builder with one method for each switch. Every switch is off unless its method is called.\n\n```rust\nimpl Framed<FileSource> {\n    pub fn builder(path: impl AsRef<Path>, format: Format) -> FramedBuilder;\n}\n\nimpl FramedBuilder {\n    pub fn threads(self, threads: usize) -> Self;\n    pub fn names(self) -> Self;\n    pub fn lengths(self) -> Self;\n\n    pub fn open(self) -> Result<Framed<FileSource>>;\n    pub unsafe fn map(self) -> Result<Framed<MmapSource>>;\n}\n\nimpl Index {\n    pub fn has_lengths(&self) -> bool;\n    pub fn length(&self, n: usize) -> Result<Option<u64>>;\n    pub fn lengths(&self) -> Option<&[u64]>;\n}\n```\n\n```rust\nlet framed = Framed::builder(path, Format::Fasta)\n    .threads(8)\n    .names()\n    .lengths()\n    .open()?;\n```\n\n- `open` reads with positioned reads and `map` maps the file, as the constructors of those names do. `map` needs the `mmap` feature.\n- With no switch called, the builder returns what `Framed::open` returns.\n- `threads` follows the rules of `open_threaded`. A count of 0 is an error.\n- `names` gives the index the names that `Index::build_named` gives it.\n- `lengths` records one number for each record. It is the count of bytes that `FastaParser::parse` keeps as the sequence, which `fasta::len_of` computes for one record.\n- `lengths` on Stockholm or p7hmm is an error from `open` and `map`. Those formats have no residue count.\n- The four constructors stay.\n\nEach combination of switches has its own scan loop, chosen once when `open` or `map` runs. The loop that only frames is the one `open_threaded` uses today, unchanged.\n\nThe scan stays private. A record can span the ranges of two threads. The parts of its length add up. A thread that holds a record's delimiter reads on to the end of that header line, so the name is whole. A thread whose range starts inside a line cannot tell whether those bytes belong to a header. It counts them apart, and the serial step that joins the threads' results decides.\n\nThe tests hold the builder's index equal to the serial one for every fixture, every combination of switches and every range length. They hold each length equal to `fasta::len_of` of its record.\n\n## Rejected\n\n- Lengths recorded by every index. The index would grow from 16 to 24 bytes for each record for every caller, and Stockholm and p7hmm would carry a number with no meaning.\n- A constructor for each combination. Two more switches on four constructors is sixteen functions.\n\n## Out of scope\n\nNone of these has an issue yet.\n\n- Saving lengths in the `.saidx` file. That needs a new version of the format. Until then `Index::write` saves an index without its lengths.\n- Keeping the index at 16 bytes for each record by storing a length where the byte count is. Records sit end to end, so the byte count can be derived from the next start. `Offset` is public, so this is a breaking change.\n- A builder on the format wrappers, such as `IndexedFasta`.\n\n## Cost\n\nOne public type and its six methods, one function on `Framed`, and three on `Index`. All are additions.\n\nAn index with lengths holds 8 more bytes for each record.\n\n## Open\n\n- Whether `names` builds the sorted table that `Index::position` uses. `Index::build_named` builds it on one thread. The spike did not build it, and a caller that only reads names in order does not need it.\n- How the threads' results are joined. In the spike one thread copied the offsets, lengths and names of 2.66 M records into their final lists, which took 12 ms of a 45 ms scan.\n- How a caller reads many records from a plain file. `Framed::record` over a `FileSource` reads and allocates for each record. The same caller that took 162 ms over a mapped file took 457 ms over a plain one, on 2.66 M records at 8 threads. sail-6ae7d8 holds the candidate fix, a read into a buffer the caller lends.",
   "type": "feature",
-  "status": "in_progress",
+  "status": "closed",
   "priority": 1,
   "labels": [
     "libsail"
@@ -12,13 +12,13 @@
   "blocked_by": [],
   "related": [],
   "assignee": "Jack Roddy/a50dbc87",
-  "lease_expires": "2026-12-03T05:22:39.512828746Z",
+  "lease_expires": null,
   "defer_until": null,
   "created_at": "2026-12-03T04:57:51.760370655Z",
-  "updated_at": "2026-12-03T05:25:50.53879589Z",
-  "closed_at": null,
-  "close_reason": null,
-  "resolution": null,
+  "updated_at": "2026-12-03T05:25:50.54817445Z",
+  "closed_at": "2026-12-03T05:25:50.54817445Z",
+  "close_reason": "Landed on dev in 4a04e57. The serial join and reads from a plain file remain open, and the notes have their numbers.",
+  "resolution": "done",
   "notes": [
     {
       "id": "93bb0825",
@@ -42,6 +42,9 @@
       "commit": "9801344",
       "branch": "dev"
     },
-    "closed": null
+    "closed": {
+      "commit": "4a04e57",
+      "branch": "dev"
+    }
   }
 }
